@@ -60,7 +60,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return json_({ ok: true, data: 'CA Tracker API is running' });
+  return json_({ ok: true, data: 'Customer Advisory Monitoring Unit API is running' });
 }
 
 // ------------------------------------------------------------------ auth
@@ -367,7 +367,7 @@ function setup() {
   const ss = SpreadsheetApp.getActive();
   if (!ss) throw new Error('Open this script from the Google Sheet: Extensions > Apps Script. It must be attached to the sheet.');
   ['pocs', 'presales'].forEach(function (k) {
-    if (!ss.getSheetByName(SHEETS[k].name)) throw new Error('Tab "' + SHEETS[k].name + '" not found. Is this the CA Tracker sheet?');
+    if (!ss.getSheetByName(SHEETS[k].name)) throw new Error('Tab "' + SHEETS[k].name + '" not found. Is this the Customer Advisory Monitoring Unit sheet?');
   });
 
   // 1. Team tab
