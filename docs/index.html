@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CA Tracker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4a17c4">
+  <title>Customer Advisory Monitoring Unit</title>
   <meta name="robots" content="noindex">
   <meta name="description" content="Customer Advisory health dashboard: PoCs, demos and presales.">
   <link rel="icon" href="assets/logo.jpg">
@@ -22,8 +23,8 @@
   <!-- sign-in -->
   <section id="login" class="login hidden">
     <div class="login-brand">
-      <img src="assets/logo.jpg" alt="" class="login-logo">
-      <h1>Customer Advisory</h1>
+      <img src="assets/logo-mark.png" alt="" class="login-mark">
+      <h1>Customer Advisory<br>Monitoring Unit</h1>
       <p>One place for every PoC, demo and presales request, and a live view of how the division is doing.</p>
       <ul class="login-points">
         <li>Division health at a glance</li>
@@ -45,8 +46,9 @@
   <div id="app" class="hidden">
     <header class="topbar">
       <div class="topbar-inner">
-        <a class="brand" href="#" id="brand-link" aria-label="CA Tracker, go to overview">
-          <img src="assets/logo.jpg" alt="" class="brand-logo"><span>CA Tracker</span>
+        <a class="brand" href="#" id="brand-link" aria-label="Customer Advisory Monitoring Unit, go to overview">
+          <img src="assets/logo-mark.png" alt="" class="brand-mark">
+          <span class="brand-name"><span>Customer Advisory</span><span>Monitoring Unit</span></span>
         </a>
         <nav id="tabs" class="tabs" aria-label="Main">
           <button data-view="dashboard"><span class="ico" data-icon="gauge"></span><span>Overview</span></button>
@@ -69,7 +71,7 @@
     <main id="view" tabindex="-1"></main>
   </div>
 
-  <div id="loading" class="loading"><img src="assets/logo.jpg" alt="" class="loading-logo"><div class="loading-bar"><span></span></div></div>
+  <div id="loading" class="loading"><span class="loading-mark" aria-hidden="true"></span><div class="loading-bar"><span></span></div></div>
 
   <!-- record form -->
   <div id="drawer-scrim" class="drawer-scrim hidden"></div>

@@ -1,4 +1,4 @@
-# CA Tracker
+# Customer Advisory Monitoring Unit
 
 Web app for the Customer Advisory division: track PoCs, demos and presales requests, and see the division's health on one dashboard.
 
@@ -11,7 +11,7 @@ DSME-CA/
 │   ├── config.js          API URL + Google Client ID (fill after setup)
 │   ├── css/style.css
 │   ├── js/app.js
-│   └── assets/logo.jpg
+│   └── assets/            logo.jpg (icon) + logo-mark.png (frameless mark)
 ├── backend/
 │   └── Code.gs            Google Apps Script API that reads/writes the Google Sheet
 ├── data/                  Local spreadsheets only, never pushed (see .gitignore)
