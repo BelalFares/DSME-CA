@@ -74,7 +74,6 @@ DSME-CA/
 ├── backend/
 │   └── Code.gs           The connector: copy of the code inside Apps Script
 ├── data/                 Local spreadsheet copy only, never uploaded to GitHub
-├── SETUP.md              How to set it up from scratch, and how to fix common problems
 └── README.md
 ```
 
@@ -85,8 +84,8 @@ DSME-CA/
 | I want to… | Do this |
 |---|---|
 | Add or remove a person, change a role | Admin: **Team** page in the app. |
-| Add a dropdown value (region, status…) | Edit the `LISTS` block at the top of `backend/Code.gs`, paste it into Apps Script, then **deploy a new version** (see SETUP.md). |
+| Add a dropdown value (region, status…) | Edit the `LISTS` block at the top of `backend/Code.gs`, paste it into Apps Script, then **Deploy → Manage deployments → ✏️ → New version → Deploy**. |
 | Change the connector code | Paste the new `backend/Code.gs` into Apps Script, then **Deploy → Manage deployments → ✏️ → New version → Deploy**. The link stays the same. |
 | Change the app's look or pages | Edit files in `docs/`, then **update the `?v=` number** on `style.css`, `app.js` and `config.js` in `index.html` so browsers load the new files. Push to `main`; it's live in 1–2 minutes. |
 
-Setup from scratch and troubleshooting: see **[SETUP.md](SETUP.md)**.
+Setup from scratch and troubleshooting are in the admin's local setup guide (not published).

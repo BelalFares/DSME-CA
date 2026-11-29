@@ -7,3 +7,6 @@ data/
 
 # local screenshots
 /Screenshot*.png
+
+# setup / admin guide is kept locally only
+SETUP.md
