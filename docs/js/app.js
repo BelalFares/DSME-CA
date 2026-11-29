@@ -1,4 +1,4 @@
-/* CA Tracker - front end (GitHub Pages). Talks to the Apps Script API in apps-script/Code.gs */
+/* Customer Advisory Monitoring Unit - front end (GitHub Pages). Talks to the Apps Script API in backend/Code.gs */
 (function () {
   'use strict';
 
@@ -844,7 +844,7 @@
             <thead><tr><th aria-label="Data gaps" style="width:1%"></th>${COLS[key].map(([k, label]) => `<th data-sort="${esc(k)}" aria-sort="${k === sc ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(label)}${k === sc ? `<span class="arrow">${sd > 0 ? '↑' : '↓'}</span>` : ''}</th>`).join('')}<th class="th-actions"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody>${rows.map(r => {
               const g = problems(r, key);
-              return `<tr tabindex="0" data-id="${esc(r.ID)}"><td>${g.length ? `<span class="gap-flag" title="${esc(g.join('\n'))}">${icon('warning')}${g.length}</span>` : ''}</td>${COLS[key].map(c => `<td>${c[2](r)}</td>`).join('')}<td class="td-actions"><button class="btn sm edit-btn" data-edit="${esc(r.ID)}" aria-label="Edit ${esc(r.ID)}">${icon('pencil')}Edit</button></td></tr>`;
+              return `<tr tabindex="0" data-id="${esc(r.ID)}"><td class="td-gap">${g.length ? `<span class="gap-flag" title="${esc(g.join('\n'))}">${icon('warning')}${g.length}</span>` : ''}</td>${COLS[key].map(c => `<td data-col="${esc(c[0])}" data-label="${esc(c[1])}">${c[2](r)}</td>`).join('')}<td class="td-actions"><button class="btn sm edit-btn" data-edit="${esc(r.ID)}" aria-label="Edit ${esc(r.ID)}">${icon('pencil')}Edit</button></td></tr>`;
             }).join('')}</tbody>
           </table>
           ${rows.length ? '' : `<div class="empty">${icon('search')}<div>No records match these filters.</div></div>`}
@@ -916,12 +916,12 @@
         <div class="table-scroll"><table class="list">
           <thead><tr><th>Importance</th><th>ID</th><th>Record</th><th>Owner</th><th>Status</th><th>What to fill or fix</th><th class="th-actions"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>${rows.map(x => `<tr tabindex="0" data-k="${x.key}" data-id="${esc(x.r.ID)}">
-            <td><span class="sev ${x.sev}">${icon(SEV_ICON[x.sev])}${x.sev}</span></td>
-            <td><span class="id">${esc(x.r.ID)}</span></td>
-            <td><div class="acc">${esc(x.r.Account || x.r.Title || '—')}<small>${NAMES[x.key]}${x.r.Activity ? ' · ' + esc(x.r.Activity) : ''}</small></div></td>
-            <td>${ownerCell(x.r.Owner)}</td>
-            <td>${x.r.Status ? `<span class="pill ${statusClass(x.r.Status)}">${esc(x.r.Status)}</span>` : '<span class="unassigned">—</span>'}</td>
-            <td class="issues">${x.p.map(p => `<span class="issue-chip">${esc(p)}</span>`).join('')}</td>
+            <td data-col="Importance" data-label="Importance"><span class="sev ${x.sev}">${icon(SEV_ICON[x.sev])}${x.sev}</span></td>
+            <td data-col="ID" data-label="ID"><span class="id">${esc(x.r.ID)}</span></td>
+            <td data-col="Account" data-label="Record"><div class="acc">${esc(x.r.Account || x.r.Title || '—')}<small>${NAMES[x.key]}${x.r.Activity ? ' · ' + esc(x.r.Activity) : ''}</small></div></td>
+            <td data-col="Owner" data-label="Owner">${ownerCell(x.r.Owner)}</td>
+            <td data-col="Status" data-label="Status">${x.r.Status ? `<span class="pill ${statusClass(x.r.Status)}">${esc(x.r.Status)}</span>` : '<span class="unassigned">—</span>'}</td>
+            <td class="issues" data-col="Issues" data-label="What to fill or fix">${x.p.map(p => `<span class="issue-chip">${esc(p)}</span>`).join('')}</td>
             <td class="td-actions"><button class="btn sm edit-btn" aria-label="Fix ${esc(x.r.ID)}">${icon('pencil')}Fix</button></td>
           </tr>`).join('')}</tbody>
         </table>${rows.length ? '' : `<div class="empty">${icon('good')}<div>Nothing missing here. Nice work.</div></div>`}</div>
@@ -999,12 +999,12 @@
         const lastAdmin = p.role.toLowerCase() === 'admin' && admins <= 1;
         const why = me ? 'You cannot remove yourself' : lastAdmin ? 'The last admin cannot be removed' : '';
         return `<tr style="cursor:default">
-          <td><span class="who-cell"><span class="avatar">${esc(initials(p.name))}</span><b>${esc(p.name)}</b>${me ? ' <span class="muted">(you)</span>' : ''}</span></td>
-          <td>${p.email ? esc(p.email) : '<span class="unassigned">No email yet: cannot sign in</span>'}</td>
-          <td>${me || lastAdmin
+          <td data-col="Account" data-label="Name"><span class="who-cell"><span class="avatar">${esc(initials(p.name))}</span><b>${esc(p.name)}</b>${me ? ' <span class="muted">(you)</span>' : ''}</span></td>
+          <td data-col="Email" data-label="Google email">${p.email ? esc(p.email) : '<span class="unassigned">No email yet: cannot sign in</span>'}</td>
+          <td data-col="Role" data-label="Role">${me || lastAdmin
             ? `<span class="pill ${p.role.toLowerCase() === 'admin' ? 'active' : 'neutral'}" title="${me ? 'You cannot change your own role' : 'The last admin must stay Admin'}">${esc(p.role)}</span>`
             : `<select class="select role-select" data-role="${esc(p.email || p.name)}" data-name="${esc(p.name)}" aria-label="Role of ${esc(p.name)}">${['Member', 'Admin'].map(r => `<option ${r === p.role ? 'selected' : ''}>${r}</option>`).join('')}</select>`}</td>
-          <td style="text-align:right">${why ? `<span class="muted" style="font-size:12px">${why}</span>`
+          <td class="td-actions" data-col="Access">${why ? `<span class="muted" style="font-size:12px">${why}</span>`
             : `<button class="btn" data-remove="${esc(p.email || p.name)}" data-name="${esc(p.name)}">Remove</button>`}</td>
         </tr>`;
       }).join('')}</tbody></table>`;
