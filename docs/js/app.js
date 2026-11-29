@@ -222,7 +222,7 @@
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
     window.addEventListener('resize', debounce(() => { if (S.view === 'dashboard') drawCharts(); }, 150));
     paintTheme();
-    if (!CONFIGURED) { showLogin('The app is not connected yet. Fill docs/config.js (see SETUP.md).'); return; }
+    if (!CONFIGURED) { showLogin('The app is not connected yet. Please contact the app administrator.'); return; }
     const t = read('ca_token', true);
     if (t && tokenValid(t)) { S.token = t; start(); } else showLogin();
   }

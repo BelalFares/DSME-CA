@@ -2,7 +2,7 @@
  * Customer Advisory Monitoring Unit - connector (Google Apps Script) attached to the Google Sheet.
  * The GitHub Pages app talks to this; the team never needs access to the sheet.
  *
- * Setup: see SETUP.md in the project root
+ * Setup: see the admin's setup guide (kept locally, not in the repo)
  */
 
 // Paste the OAuth Client ID from Google Cloud (same value as docs/config.js)
