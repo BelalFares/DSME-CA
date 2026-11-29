@@ -416,3 +416,147 @@ main { padding: 28px 24px 56px; max-width: 1240px; width: 100%; margin: 0 auto; 
 .btn.danger { background: var(--critical); border-color: transparent; color: #fff; }
 @media (max-width: 860px) { .team-form { grid-template-columns: minmax(0, 1fr); } }
 .role-select { height: 32px; min-width: 120px; }
+
+/* ================================================================ v3 layout: full width, page never scrolls, only tables/lists do */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#app:not(.hidden) { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+.topbar { flex: none; }
+.topbar-inner { max-width: none; padding: 0 20px; }
+.tabs button .ico { width: 16px; height: 16px; }
+main { flex: 1 1 auto; min-height: 0; max-width: none; padding: 14px 20px 16px; display: flex; flex-direction: column; overflow: hidden; }
+main > * { flex: none; }
+.page-head { margin-bottom: 12px; align-items: center; gap: 12px 20px; }
+.page-head h1 { font-size: 20px; }
+.page-head .sub { margin-top: 2px; font-size: 13px; }
+.filters { margin-bottom: 12px; gap: 8px; }
+.page-head .filters { margin: 0; }
+.ph-title { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.seg button { display: inline-flex; align-items: center; gap: 6px; }
+.seg button .ico { width: 15px; height: 15px; }
+.seg.sm { padding: 2px; }
+.seg.sm button { padding: 3px 9px; font-size: 12px; }
+
+/* tables take all the remaining height and scroll inside */
+.table-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.table-scroll { flex: 1 1 auto; min-height: 0; max-height: none; }
+.table-foot { flex: none; }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12px; gap: 6px; }
+.btn.sm .ico { width: 14px; height: 14px; }
+.th-actions, .td-actions { position: sticky; right: 0; text-align: right; width: 1%; }
+.list th.th-actions { background: var(--surface-2); cursor: default; z-index: 2; }
+.list td.td-actions { background: var(--surface); box-shadow: -8px 0 8px -8px var(--ring); }
+.list tbody tr:hover td.td-actions, .list tbody tr:focus-visible td.td-actions { background: var(--hover); }
+.edit-btn { color: var(--brand); border-color: color-mix(in srgb, var(--brand) 30%, var(--line)); }
+.edit-btn:hover { background: var(--brand-soft); border-color: var(--brand); }
+.owner-cards { margin-bottom: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.owner-card { padding: 10px 14px; }
+.owner-card .big { font-size: 22px; margin-top: 4px; }
+.team-form { padding: 14px 16px; }
+
+/* overview */
+.dash { flex: 1 1 auto; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
+.dash-top { display: grid; grid-template-columns: minmax(440px, 1.2fr) minmax(0, 2fr); gap: 12px; min-height: 0; }
+.dash-top.pre { grid-template-columns: minmax(0, 1fr); }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 12px; }
+.dash-top.pre .tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.dash .tile { padding: 12px 14px; justify-content: center; }
+.dash .tile .value { font-size: 26px; margin-top: 0; }
+.dash .tile .spark { width: 76px; height: 26px; }
+
+.health { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; padding: 12px 14px; align-items: center; position: relative; overflow: hidden; }
+.health::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--brand-grad); }
+.health-score { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.health-score .kicker { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.health .ring { width: 124px; height: 124px; margin: 0; }
+.health .ring .score { font-size: 48px; }
+.health .ring .of { margin-top: 0; font-size: 12px; }
+.health-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.mrow { padding: 8px 10px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; transition: background .15s, border-color .15s; min-width: 0; }
+.mrow:hover, .mrow:focus-visible { background: var(--surface-2); border-color: var(--line); }
+.mrow-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mrow-name { font-weight: 600; font-size: 13px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mrow-val { font-weight: 700; font-size: 17px; letter-spacing: -.01em; min-width: 26px; text-align: right; }
+.mrow .meter-bar { height: 6px; margin: 6px 0 4px; }
+.mrow-foot { font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.state.sm { font-size: 11px; padding: 1px 7px; gap: 4px; white-space: nowrap; }
+.state.sm .ico { width: 12px; height: 12px; }
+
+.dash-bottom { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.3fr); gap: 12px; min-height: 0; }
+.dcard { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.dcard .card-head { flex: none; padding: 12px 14px 0; flex-wrap: wrap; }
+.ch-text { min-width: 0; }
+.ch-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.dcard .card-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 10px 14px 12px; display: flex; flex-direction: column; }
+.dcard .chart-view { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.dcard .legend { flex: none; }
+.fill-chart { flex: 1 1 auto; min-height: 140px; }
+.dcard .attn li { padding: 8px 6px; }
+.dcard .team td { padding: 8px 6px; }
+.dcard .team th { padding: 0 6px 8px; }
+
+/* when the screen is too small for one view, fall back to normal page scrolling */
+@media (max-width: 1100px), (max-height: 560px) {
+  #app:not(.hidden) { height: auto; min-height: 100vh; overflow: visible; }
+  main { overflow: visible; }
+  .dash { grid-template-rows: auto auto; }
+  .dash-top { grid-template-columns: minmax(0, 1fr); }
+  .dash-bottom { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dcard { height: 340px; }
+  .table-scroll { max-height: 70vh; }
+  .dash-top.pre .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .dash-bottom, .tiles, .dash-top.pre .tiles { grid-template-columns: minmax(0, 1fr); }
+  .health { grid-template-columns: minmax(0, 1fr); }
+  .health-meters { grid-template-columns: minmax(0, 1fr); }
+  .tabs button span:not(.ico):not(.nav-badge) { display: none; }
+  .tabs button { padding: 8px 12px; }
+}
+/* v3 tightening */
+.mrow-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.mrow-foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dcard .card-head { flex-wrap: nowrap; align-items: center; }
+.dcard .ch-text { flex: 1 1 auto; overflow: hidden; }
+.dcard .ch-text h3, .dcard .ch-text .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dcard .ch-tools { flex: none; flex-wrap: nowrap; }
+.dcard .card-body:has(#ch-columns) { overflow: hidden; }
+.dash .tile { padding: 10px 14px; }
+.dash .tile .label { font-size: 12.5px; }
+.dash .tile .value { font-size: 24px; }
+.dcard .team { font-size: 13px; }
+.dcard .team td, .dcard .team th { padding-left: 4px; padding-right: 4px; }
+.dcard .team td:first-child, .dcard .team th:first-child { padding-left: 0; }
+.dcard .team .who { gap: 8px; }
+.dcard .team .state { padding: 1px 6px; }
+.list .notes { max-width: 240px; }
+@media (min-width: 1700px) { .list .notes { max-width: 420px; } }
+.list td { padding: 10px 12px; }
+.list th { padding: 10px 12px; }
+
+/* ================================================================ v4: brand gradient top bar + theme switch */
+.topbar { background: linear-gradient(100deg, #3d12a8 0%, #5b23d6 38%, #7b3fe4 62%, #2fb7c4 100%); border-bottom: 0; backdrop-filter: none; box-shadow: 0 1px 0 rgba(255,255,255,.06) inset, 0 4px 14px -6px rgba(61, 18, 168, .45); }
+.topbar::before { display: none; }
+:root[data-theme="dark"] .topbar { background: linear-gradient(100deg, #24104f 0%, #3a1a86 40%, #4f2a9c 65%, #13686f 100%); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .topbar { background: linear-gradient(100deg, #24104f 0%, #3a1a86 40%, #4f2a9c 65%, #13686f 100%); } }
+.topbar .brand { color: #fff; }
+.topbar .brand-logo { box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
+.topbar .tabs button { color: rgba(255,255,255,.78); }
+.topbar .tabs button:hover { color: #fff; background: rgba(255,255,255,.12); }
+.topbar .tabs button.active { color: #fff; background: rgba(255,255,255,.2); box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); }
+.topbar .tabs button:focus-visible, .topbar .icon-btn:focus-visible, .theme-switch button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.topbar .nav-badge { background: #fbb315; color: #3a2600; }
+.topbar .icon-btn { color: rgba(255,255,255,.85); }
+.topbar .icon-btn:hover { color: #fff; background: rgba(255,255,255,.14); }
+.top-actions .avatar { background: rgba(255,255,255,.95); color: #4a17c4; box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
+
+/* theme switch: segmented Light / System / Dark, the selected option shows its name */
+.theme-switch { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(0,0,0,.18); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+.theme-switch button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: 0; border-radius: 999px; background: none; color: rgba(255,255,255,.8); font-size: 12px; font-weight: 600; transition: background .18s, color .18s; }
+.theme-switch button .ico { width: 15px; height: 15px; }
+.theme-switch button .ts-label { display: none; }
+.theme-switch button:hover { color: #fff; background: rgba(255,255,255,.12); }
+.theme-switch button.on { background: #fff; color: #4a17c4; box-shadow: 0 1px 3px rgba(0,0,0,.2); padding: 0 12px 0 10px; }
+.theme-switch button.on .ts-label { display: inline; }
+:root[data-theme="dark"] .theme-switch button.on { background: #1d1930; color: #fff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .theme-switch button.on { background: #1d1930; color: #fff; } }
+@media (max-width: 700px) { .theme-switch button.on .ts-label { display: none; } .theme-switch button.on { padding: 0 9px; } }
