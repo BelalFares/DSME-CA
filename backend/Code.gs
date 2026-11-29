@@ -50,6 +50,7 @@ function doPost(e) {
       case 'team':       requireAdmin_(user); result = teamView_(); break;
       case 'teamAdd':    requireAdmin_(user); result = teamAdd_(user, req.person || {}); break;
       case 'teamRemove': requireAdmin_(user); result = teamRemove_(user, req.key); break;
+      case 'teamRole':   requireAdmin_(user); result = teamRole_(user, req.key, req.role); break;
       default: throw new Error('Unknown action');
     }
     return json_({ ok: true, data: result });
@@ -157,6 +158,26 @@ function teamRemove_(user, key) {
     if (isAdmin_(p) && rows.filter(isAdmin_).length <= 1) throw new Error('You cannot remove the last admin.');
     SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET).deleteRow(p.row);
     logTeam_(user, '(removed)', p.email + ' · ' + p.name + ' · ' + p.role, '');
+    return teamView_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function teamRole_(user, key, role) {
+  key = String(key || '').trim().toLowerCase();
+  if (ROLES.indexOf(role) < 0) throw new Error('Role must be Admin or Member.');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const rows = teamRows_();
+    const p = rows.find(function (x) { return (x.email && x.email === key) || (!x.email && x.name.toLowerCase() === key); });
+    if (!p) throw new Error('That person is no longer on the team.');
+    if (p.role === role) return teamView_();
+    if (p.email && p.email === user.email) throw new Error('You cannot change your own role.');
+    if (isAdmin_(p) && role !== 'Admin' && rows.filter(isAdmin_).length <= 1) throw new Error('You cannot remove the last admin.');
+    SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET).getRange(p.row, 3).setValue(role);
+    logTeam_(user, '(role changed) ' + (p.email || p.name), p.role, role);
     return teamView_();
   } finally {
     lock.releaseLock();
