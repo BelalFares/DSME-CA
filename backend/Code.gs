@@ -1,0 +1,321 @@
+/**
+ * CA Tracker API - Google Apps Script bound to the CA Tracker Google Sheet.
+ * The GitHub Pages app talks to this; the team never needs access to the sheet.
+ *
+ * Setup: see SETUP.md in the project root
+ */
+
+// Paste the OAuth Client ID from Google Cloud (same value as docs/config.js)
+const GOOGLE_CLIENT_ID = '407595713405-06118a4csuh0v4c6lic4825a8snkbu5d.apps.googleusercontent.com';
+
+const SHEETS = {
+  pocs:     { name: 'PoCs & Demos', prefix: 'ENG-' },
+  presales: { name: 'Presales',     prefix: 'PRE-' },
+};
+const TEAM_SHEET = 'Team';       // hidden: Email | Name | Role
+const HISTORY_SHEET = 'History'; // hidden: every change, who and when
+const OLD_LISTS_SHEET = 'Lists'; // no longer used; setup() removes it
+
+// Dropdown values used by the app. Owner names come from the Team tab.
+const LISTS = {
+  Region: ['UAE', 'KSA', 'Egypt', 'Qatar', 'Oman', 'Kuwait', 'Jordan', 'Iraq', 'Yemen', 'Palestine',
+           'Turkey', 'South Africa', 'Kenya', 'Ethiopia', 'Ghana', 'Tanzania', 'Thailand', 'EU',
+           'Multi-country (META)'],
+  Type: ['Demo', 'PoC', 'Discussion'],
+  Status: ['Not Started', 'Ongoing', 'Pending', 'On Hold', 'Done', 'Closed', 'Not Completed',
+           'Redirected to Presales', 'Redirected'],
+  Priority: ['High', 'Medium', 'Low'],
+  Outcome: ['Open', 'Won', 'Lost', 'No Decision'],
+  'Request Kind': ['Client Request', 'RFP/Tender', 'Internal'],
+};
+
+// Fields that must be filled before a record can be saved.
+const REQUIRED = {
+  pocs: ['Account', 'Type', 'Use Case', 'Region', 'Owner', 'Priority', 'Status'],
+  presales: ['Title', 'Kind', 'Owner', 'Priority', 'Status'],
+};
+const DATE_FIELDS = ['Kickoff Date', 'Expected Date', 'Actual Date', 'Next Action Deadline',
+                     'Start Date', 'Due Date', 'Completed Date'];
+
+// ------------------------------------------------------------------ entry point
+function doPost(e) {
+  try {
+    const req = JSON.parse(e.postData.contents);
+    const user = authenticate_(req.token);
+    let result;
+    switch (req.action) {
+      case 'bootstrap': result = bootstrap_(user); break;
+      case 'save':      result = save_(user, req.sheet, req.record); break;
+      case 'history':   result = history_(req.id); break;
+      default: throw new Error('Unknown action');
+    }
+    return json_({ ok: true, data: result });
+  } catch (err) {
+    return json_({ ok: false, error: String(err.message || err), auth: !!err.auth });
+  }
+}
+
+function doGet() {
+  return json_({ ok: true, data: 'CA Tracker API is running' });
+}
+
+// ------------------------------------------------------------------ auth
+function authenticate_(token) {
+  if (!token) throw authError_('Please sign in');
+  const cache = CacheService.getScriptCache();
+  const key = 'tok_' + Utilities.base64EncodeWebSafe(
+      Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token));
+  let email = cache.get(key);
+  if (!email) {
+    const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' +
+                                  encodeURIComponent(token), { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) throw authError_('Session expired, sign in again');
+    const info = JSON.parse(res.getContentText());
+    if (info.aud !== GOOGLE_CLIENT_ID || String(info.email_verified) !== 'true') {
+      throw authError_('Invalid sign-in');
+    }
+    email = String(info.email).toLowerCase();
+    const secondsLeft = Number(info.exp) - Math.floor(Date.now() / 1000);
+    cache.put(key, email, Math.max(1, Math.min(secondsLeft, 3000)));
+  }
+  const member = team_().find(function (m) { return m.email === email; });
+  if (!member) throw authError_('Your account (' + email + ') is not on the team list. Ask Tasneem to add you.');
+  return member;
+}
+
+function authError_(msg) { const e = new Error(msg); e.auth = true; return e; }
+
+function team_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
+  if (!sh) throw new Error('Team tab missing - run setup() once from the Apps Script editor');
+  return sh.getDataRange().getValues().slice(1)
+    .filter(function (r) { return r[0]; })
+    .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), name: String(r[1]).trim(), role: String(r[2] || 'Member').trim() }; });
+}
+
+// ------------------------------------------------------------------ read
+function bootstrap_(user) {
+  return {
+    me: { name: user.name, email: user.email, role: user.role },
+    lists: lists_(),
+    pocs: readAll_('pocs'),
+    presales: readAll_('presales'),
+  };
+}
+
+function lists_() {
+  const out = JSON.parse(JSON.stringify(LISTS));
+  // Owner dropdown = every name in the Team tab (also people without an email yet)
+  const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
+  out.Owner = sh ? sh.getDataRange().getValues().slice(1)
+    .map(function (r) { return String(r[1]).trim(); })
+    .filter(function (n, i, a) { return n && a.indexOf(n) === i; }) : [];
+  return out;
+}
+
+function readAll_(key) {
+  const sh = sheet_(key);
+  const values = sh.getDataRange().getValues();
+  const headers = values[0];
+  return values.slice(1).filter(function (r) { return r[0]; }).map(function (r) {
+    const rec = {};
+    headers.forEach(function (h, i) { rec[h] = out_(r[i]); });
+    return rec;
+  });
+}
+
+function history_(id) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
+  return sh.getDataRange().getValues().slice(1)
+    .filter(function (r) { return r[1] === id; })
+    .map(function (r) { return { when: out_(r[0], true), id: r[1], by: r[2], field: r[3], from: out_(r[4]), to: out_(r[5]) }; })
+    .reverse();
+}
+
+// ------------------------------------------------------------------ write
+function save_(user, key, incoming) {
+  if (!SHEETS[key]) throw new Error('Unknown sheet');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = sheet_(key);
+    const values = sh.getDataRange().getValues();
+    const headers = values[0];
+    const lists = lists_();
+    let rowIndex = -1, current = {};
+
+    if (incoming.ID) {
+      rowIndex = values.findIndex(function (r) { return r[0] === incoming.ID; });
+      if (rowIndex < 1) throw new Error('Record ' + incoming.ID + ' not found');
+      headers.forEach(function (h, i) { current[h] = out_(values[rowIndex][i]); });
+    } else {
+      incoming.ID = nextId_(values, SHEETS[key].prefix);
+    }
+
+    // only the fields the user changed are sent; merge them onto the stored row
+    const merged = Object.assign({}, current, clean_(incoming));
+    validate_(key, merged, lists);
+
+    const row = headers.map(function (h) { return in_(h, merged[h]); });
+    if (rowIndex > 0) {
+      sh.getRange(rowIndex + 1, 1, 1, headers.length).setValues([row]);
+    } else {
+      sh.appendRow(row);
+    }
+    logChanges_(user, merged.ID, current, merged, headers, rowIndex < 1);
+    return { record: readRow_(sh, merged.ID, headers) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function validate_(key, r, lists) {
+  const missing = REQUIRED[key].filter(function (f) { return !r[f]; });
+  if (key === 'presales' && r['Kind'] !== 'Internal' && !r['Account']) missing.push('Account');
+  if (key === 'pocs' && (r['Status'] === 'Done' || r['Status'] === 'Closed') && !r['Actual Date']) {
+    missing.push('Actual Date (status is ' + r['Status'] + ')');
+  }
+  if (missing.length) throw new Error('Please fill: ' + missing.join(', '));
+
+  const checks = { Owner: 'Owner', Region: 'Region', Type: 'Type', Status: 'Status',
+                   Priority: 'Priority', Outcome: 'Outcome', Kind: 'Request Kind' };
+  Object.keys(checks).forEach(function (f) {
+    const allowed = lists[checks[f]];
+    if (r[f] && allowed && allowed.indexOf(r[f]) < 0) throw new Error(f + ' "' + r[f] + '" is not an allowed value');
+  });
+  if (r['Contact Email'] && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(r['Contact Email'])) {
+    throw new Error('Contact Email is not a valid email');
+  }
+  DATE_FIELDS.forEach(function (f) {
+    if (r[f] && !/^\d{4}-\d{2}-\d{2}$/.test(r[f])) throw new Error(f + ' must be a date');
+  });
+}
+
+function logChanges_(user, id, before, after, headers, isNew) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
+  const now = new Date();
+  const rows = [];
+  if (isNew) rows.push([now, id, user.name, '(created)', '', '']);
+  headers.forEach(function (h) {
+    const a = before[h] == null ? '' : String(before[h]);
+    const b = after[h] == null ? '' : String(after[h]);
+    if (!isNew && a !== b) rows.push([now, id, user.name, h, a, b]);
+  });
+  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, 6).setValues(rows);
+}
+
+// ------------------------------------------------------------------ helpers
+function sheet_(key) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEETS[key].name);
+  if (!sh) throw new Error('Tab "' + SHEETS[key].name + '" not found');
+  return sh;
+}
+
+function readRow_(sh, id, headers) {
+  const values = sh.getDataRange().getValues();
+  const r = values.find(function (row) { return row[0] === id; });
+  const rec = {};
+  headers.forEach(function (h, i) { rec[h] = out_(r[i]); });
+  return rec;
+}
+
+function nextId_(values, prefix) {
+  let max = 0;
+  values.slice(1).forEach(function (r) {
+    const m = String(r[0]).match(/(\d+)$/);
+    if (String(r[0]).indexOf(prefix) === 0 && m) max = Math.max(max, Number(m[1]));
+  });
+  return prefix + ('0000' + (max + 1)).slice(-4);
+}
+
+function clean_(rec) {
+  const out = {};
+  Object.keys(rec).forEach(function (k) {
+    let v = rec[k];
+    if (typeof v === 'string') v = v.replace(/ /g, ' ').replace(/\s+/g, ' ').trim();
+    if (k === 'Notes' && typeof rec[k] === 'string') v = rec[k].trim(); // keep line breaks in notes
+    if (k === 'Contact Email' && v) v = v.toLowerCase();
+    out[k] = v;
+  });
+  return out;
+}
+
+function out_(v, withTime) {
+  if (v instanceof Date) {
+    return Utilities.formatDate(v, Session.getScriptTimeZone(), withTime ? 'yyyy-MM-dd HH:mm' : 'yyyy-MM-dd');
+  }
+  return v === null || v === undefined ? '' : v;
+}
+
+function in_(header, v) {
+  if (v === undefined || v === null || v === '') return '';
+  if (DATE_FIELDS.indexOf(header) >= 0) {
+    const p = String(v).split('-');
+    return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  }
+  return v;
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ------------------------------------------------------------------ one-time setup
+/**
+ * Run once from the Apps Script editor (Extensions > Apps Script inside the Google Sheet).
+ * - creates the "Team" tab (left visible so you can fill it) and the hidden "History" tab
+ * - removes the old "Lists" tab and the dropdown rules that pointed at it
+ * Safe to run again: it never deletes your PoC / Presales data.
+ */
+function setup() {
+  const ss = SpreadsheetApp.getActive();
+  if (!ss) throw new Error('Open this script from the Google Sheet: Extensions > Apps Script. It must be attached to the sheet.');
+  ['pocs', 'presales'].forEach(function (k) {
+    if (!ss.getSheetByName(SHEETS[k].name)) throw new Error('Tab "' + SHEETS[k].name + '" not found. Is this the CA Tracker sheet?');
+  });
+
+  // 1. Team tab
+  let team = ss.getSheetByName(TEAM_SHEET);
+  if (!team) {
+    team = ss.insertSheet(TEAM_SHEET, ss.getNumSheets());
+    const me = Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail();
+    team.getRange(1, 1, 5, 3).setValues([
+      ['Email', 'Name', 'Role'],
+      [me, 'Belal', 'Admin'],
+      ['', 'Tasneem', 'Admin'],
+      ['', 'Fakhr', 'Member'],
+      ['', 'Malik', 'Member'],
+    ]);
+    team.getRange('A1:C1').setFontWeight('bold').setBackground('#1F3A5F').setFontColor('#FFFFFF');
+    team.setColumnWidth(1, 280); team.setColumnWidth(2, 140); team.setColumnWidth(3, 100);
+    team.setFrozenRows(1);
+    Logger.log('Created the "Team" tab. Fill in the missing emails in column A.');
+  } else {
+    Logger.log('"Team" tab already exists - left as is.');
+  }
+
+  // 2. History tab (hidden)
+  let hist = ss.getSheetByName(HISTORY_SHEET);
+  if (!hist) {
+    hist = ss.insertSheet(HISTORY_SHEET, ss.getNumSheets());
+    hist.appendRow(['When', 'Record ID', 'By', 'Field', 'Old Value', 'New Value']);
+    hist.getRange('A1:F1').setFontWeight('bold');
+    Logger.log('Created the hidden "History" tab.');
+  }
+  hist.hideSheet();
+
+  // 3. Remove the old Lists tab: clear the dropdown rules that reference it first
+  const lists = ss.getSheetByName(OLD_LISTS_SHEET);
+  if (lists) {
+    ['pocs', 'presales'].forEach(function (k) {
+      const sh = ss.getSheetByName(SHEETS[k].name);
+      sh.getRange(2, 1, Math.max(sh.getMaxRows() - 1, 1), sh.getMaxColumns()).clearDataValidations();
+    });
+    ss.deleteSheet(lists);
+    Logger.log('Removed the "Lists" tab and its dropdown rules (the app has its own dropdowns).');
+  }
+
+  team.showSheet();
+  ss.setActiveSheet(team);
+  Logger.log('Setup done. Open the "Team" tab and add each person\'s Google email in column A.');
+}

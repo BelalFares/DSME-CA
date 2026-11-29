@@ -1,0 +1,9 @@
+# Client data never goes to GitHub (GitHub Pages free tier = public repo).
+# The spreadsheets live in data/ locally and in Google Drive only.
+data/
+*.xlsx
+*.xls
+*.csv
+
+# local screenshots
+/Screenshot*.png
