@@ -35,6 +35,6 @@
 3. Open `https://belalfares.github.io/DSME-CA/`.
 
 ## Later changes
-- **New team member:** add a row in the **Team** tab (email, name, role). They appear in the Owner dropdown too.
+- **New team member:** an Admin opens the **Team** page in the app and adds them (or removes them). Members do not see that page.
 - **New dropdown value** (region, status...): edit the `LISTS` block at the top of `backend/Code.gs`, then redeploy (below).
 - **Changed Code.gs:** Deploy → Manage deployments → edit → Version: **New version** (the URL stays the same).

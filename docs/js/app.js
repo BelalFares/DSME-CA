@@ -197,7 +197,9 @@
       $('#me-avatar').title = `${S.me.name} · ${S.me.role || 'Member'}`;
       $('#app').classList.remove('hidden');
       const saved = read('ca_view');
-      if (saved && ['dashboard', 'pocs', 'presales', 'missing'].includes(saved)) S.view = saved;
+      S.admin = String(S.me.role).toLowerCase() === 'admin';
+      $('#nav-team').classList.toggle('hidden', !S.admin);
+      if (saved && ['dashboard', 'pocs', 'presales', 'missing'].concat(S.admin ? ['team'] : []).includes(saved)) S.view = saved;
       render();
     } catch (e) {
       showLogin(e.message);
@@ -253,6 +255,7 @@
     hideTip();
     if (S.view === 'dashboard') renderDashboard();
     else if (S.view === 'missing') renderMissing();
+    else if (S.view === 'team') renderTeam();
     else renderList(S.view);
     $('#view').classList.remove('fade-in'); void $('#view').offsetWidth; $('#view').classList.add('fade-in');
   }
@@ -922,6 +925,82 @@
       const open = () => openDrawer(tr.dataset.k, S[tr.dataset.k].find(r => r.ID === tr.dataset.id));
       tr.onclick = open;
       tr.onkeydown = e => { if (e.key === 'Enter') open(); };
+    });
+  }
+
+  // ============================================================ TEAM (admins only)
+  let TEAM = null;
+
+  async function renderTeam() {
+    const v = $('#view');
+    if (!S.admin) { go('dashboard'); return; }
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1>Team</h1><p class="sub">People who can sign in to the app. Names are also the Owner choices. Only admins see this page.</p></div>
+      </div>
+      <section class="card" style="margin-bottom:20px">
+        <form id="team-form" class="card-body team-form" novalidate>
+          <div class="field"><label for="t-email">Google email</label><input id="t-email" type="email" placeholder="name@example.com" autocomplete="off" required></div>
+          <div class="field"><label for="t-name">Name</label><input id="t-name" type="text" placeholder="e.g. Sara" autocomplete="off" required></div>
+          <div class="field"><label for="t-role">Role</label><select id="t-role"><option>Member</option><option>Admin</option></select></div>
+          <button class="btn primary" type="submit" id="t-add">${icon('plus')}Add person</button>
+        </form>
+        <p class="form-error" id="t-error" role="alert" style="margin:0 18px 14px"></p>
+      </section>
+      <section class="card table-card"><div class="table-scroll" id="team-list"><p class="empty">Loading team…</p></div></section>`;
+
+    $('#team-form').onsubmit = async e => {
+      e.preventDefault();
+      const person = { email: $('#t-email').value.trim(), name: $('#t-name').value.trim(), role: $('#t-role').value };
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(person.email)) return teamError('Please enter a valid email.');
+      if (!person.name) return teamError('Please enter a name.');
+      await teamCall('teamAdd', { person }, `Added ${person.name}`, $('#t-add'));
+      if (!$('#t-error').textContent) { $('#t-email').value = ''; $('#t-name').value = ''; $('#t-role').value = 'Member'; $('#t-email').focus(); }
+    };
+    if (TEAM) drawTeam();
+    try { applyTeam(await api('team')); } catch (e) { teamError(e.message); }
+  }
+
+  function applyTeam(d) {
+    TEAM = d.team;
+    S.lists.Owner = d.owners;
+    if (S.view === 'team') drawTeam();
+  }
+
+  function teamError(msg) { const el = $('#t-error'); if (el) el.textContent = msg || ''; }
+
+  async function teamCall(action, payload, okMsg, btn) {
+    teamError('');
+    if (btn) btn.disabled = true;
+    try { applyTeam(await api(action, payload)); toast(okMsg); }
+    catch (e) { teamError(e.message); }
+    finally { if (btn) btn.disabled = false; }
+  }
+
+  function drawTeam() {
+    const box = $('#team-list');
+    if (!box) return;
+    const admins = TEAM.filter(p => p.role.toLowerCase() === 'admin').length;
+    box.innerHTML = `<table class="list">
+      <thead><tr><th>Name</th><th>Google email</th><th>Role</th><th style="text-align:right">Access</th></tr></thead>
+      <tbody>${TEAM.map(p => {
+        const me = p.email && p.email === S.me.email;
+        const lastAdmin = p.role.toLowerCase() === 'admin' && admins <= 1;
+        const why = me ? 'You cannot remove yourself' : lastAdmin ? 'The last admin cannot be removed' : '';
+        return `<tr style="cursor:default">
+          <td><span class="who-cell"><span class="avatar">${esc(initials(p.name))}</span><b>${esc(p.name)}</b>${me ? ' <span class="muted">(you)</span>' : ''}</span></td>
+          <td>${p.email ? esc(p.email) : '<span class="unassigned">No email yet: cannot sign in</span>'}</td>
+          <td><span class="pill ${p.role.toLowerCase() === 'admin' ? 'active' : 'neutral'}">${esc(p.role)}</span></td>
+          <td style="text-align:right">${why ? `<span class="muted" style="font-size:12px">${why}</span>`
+            : `<button class="btn" data-remove="${esc(p.email || p.name)}" data-name="${esc(p.name)}">Remove</button>`}</td>
+        </tr>`;
+      }).join('')}</tbody></table>`;
+    $$('[data-remove]', box).forEach(b => b.onclick = () => {
+      if (b.dataset.armed) return teamCall('teamRemove', { key: b.dataset.remove }, `Removed ${b.dataset.name}`, b);
+      b.dataset.armed = '1';
+      b.textContent = `Confirm: remove ${b.dataset.name}?`;
+      b.classList.add('danger');
+      setTimeout(() => { if (document.contains(b)) { delete b.dataset.armed; b.textContent = 'Remove'; b.classList.remove('danger'); } }, 4000);
     });
   }
 
