@@ -71,9 +71,10 @@ function authenticate_(token) {
                                   encodeURIComponent(token), { muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) throw authError_('Session expired, sign in again');
     const info = JSON.parse(res.getContentText());
-    if (info.aud !== GOOGLE_CLIENT_ID || String(info.email_verified) !== 'true') {
-      throw authError_('Invalid sign-in');
+    if (info.aud !== GOOGLE_CLIENT_ID) {
+      throw authError_('Server setup: the Client ID in Code.gs does not match the app. Update GOOGLE_CLIENT_ID and deploy a new version.');
     }
+    if (String(info.email_verified) !== 'true') throw authError_('Your Google email is not verified.');
     email = String(info.email).toLowerCase();
     const secondsLeft = Number(info.exp) - Math.floor(Date.now() / 1000);
     cache.put(key, email, Math.max(1, Math.min(secondsLeft, 3000)));
