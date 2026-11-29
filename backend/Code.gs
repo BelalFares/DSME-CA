@@ -47,6 +47,9 @@ function doPost(e) {
       case 'bootstrap': result = bootstrap_(user); break;
       case 'save':      result = save_(user, req.sheet, req.record); break;
       case 'history':   result = history_(req.id); break;
+      case 'team':       requireAdmin_(user); result = teamView_(); break;
+      case 'teamAdd':    requireAdmin_(user); result = teamAdd_(user, req.person || {}); break;
+      case 'teamRemove': requireAdmin_(user); result = teamRemove_(user, req.key); break;
       default: throw new Error('Unknown action');
     }
     return json_({ ok: true, data: result });
@@ -92,6 +95,77 @@ function team_() {
   return sh.getDataRange().getValues().slice(1)
     .filter(function (r) { return r[0]; })
     .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), name: String(r[1]).trim(), role: String(r[2] || 'Member').trim() }; });
+}
+
+// ------------------------------------------------------------------ team management (admins only)
+const ROLES = ['Admin', 'Member'];
+const isAdmin_ = function (p) { return String(p.role).toLowerCase() === 'admin'; };
+
+function requireAdmin_(user) {
+  if (!isAdmin_(user)) throw new Error('Only admins can manage the team.');
+}
+
+/** every filled row of the Team tab, including people whose email is not set yet */
+function teamRows_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
+  return sh.getDataRange().getValues().map(function (r, i) {
+    return { row: i + 1, email: String(r[0]).trim().toLowerCase(), name: String(r[1]).trim(), role: String(r[2] || 'Member').trim() };
+  }).slice(1).filter(function (p) { return p.email || p.name; });
+}
+
+function teamView_() {
+  return { team: teamRows_().map(function (p) { return { email: p.email, name: p.name, role: p.role }; }), owners: lists_().Owner };
+}
+
+function teamAdd_(user, person) {
+  const email = String(person.email || '').trim().toLowerCase();
+  const name = String(person.name || '').replace(/\s+/g, ' ').trim();
+  const role = ROLES.indexOf(person.role) >= 0 ? person.role : 'Member';
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Please enter a valid email.');
+  if (!name) throw new Error('Please enter a name.');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
+    const rows = teamRows_();
+    if (rows.some(function (p) { return p.email === email; })) throw new Error(email + ' is already on the team.');
+    const sameName = rows.find(function (p) { return p.name.toLowerCase() === name.toLowerCase(); });
+    if (sameName && sameName.email) throw new Error('The name "' + name + '" is already used by ' + sameName.email + '. Use a different name.');
+    if (sameName) {
+      // name was listed without an email yet: complete that row instead of adding a duplicate
+      sh.getRange(sameName.row, 1, 1, 3).setValues([[email, sameName.name, role]]);
+    } else {
+      sh.appendRow([email, name, role]);
+    }
+    logTeam_(user, '(added)', '', email + ' · ' + name + ' · ' + role);
+    return teamView_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function teamRemove_(user, key) {
+  key = String(key || '').trim().toLowerCase();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const rows = teamRows_();
+    const p = rows.find(function (x) { return (x.email && x.email === key) || (!x.email && x.name.toLowerCase() === key); });
+    if (!p) throw new Error('That person is no longer on the team.');
+    if (p.email && p.email === user.email) throw new Error('You cannot remove yourself.');
+    if (isAdmin_(p) && rows.filter(isAdmin_).length <= 1) throw new Error('You cannot remove the last admin.');
+    SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET).deleteRow(p.row);
+    logTeam_(user, '(removed)', p.email + ' · ' + p.name + ' · ' + p.role, '');
+    return teamView_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function logTeam_(user, what, from, to) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
+  if (sh) sh.appendRow([new Date(), 'TEAM', user.name, what, from, to]);
 }
 
 // ------------------------------------------------------------------ read

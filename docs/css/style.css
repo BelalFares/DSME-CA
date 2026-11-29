@@ -412,3 +412,6 @@ main { padding: 28px 24px 56px; max-width: 1240px; width: 100%; margin: 0 auto; 
   .pill::before, .legend i, .seglist i { forced-color-adjust: none; }
 }
 .top-actions .avatar { width: 32px; height: 32px; font-size: 12px; background: var(--brand-grad); color: #fff; margin: 0 2px; cursor: default; }
+.team-form { display: grid; grid-template-columns: 1.4fr 1fr 160px auto; gap: 12px 14px; align-items: end; }
+.btn.danger { background: var(--critical); border-color: transparent; color: #fff; }
+@media (max-width: 860px) { .team-form { grid-template-columns: minmax(0, 1fr); } }
