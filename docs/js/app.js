@@ -37,6 +37,8 @@
     clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
     up: '<path d="m18 15-6-6-6 6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
+    pencil: '<path d="M21.17 6.81a1 1 0 0 0-3.98-3.98L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
     flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
   };
   const icon = n => `<span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg></span>`;
@@ -95,12 +97,13 @@
   const SINGULAR = { pocs: 'PoC / Demo', presales: 'Presales request' };
 
   // ------------------------------------------------------------ state
+  const DEFAULT_PERIOD = '30';
   const S = {
     token: null, me: null, lists: {}, pocs: [], presales: [],
     view: 'dashboard',
     f: { pocs: {}, presales: {}, missing: {} },
     sort: { pocs: ['ID', -1], presales: ['ID', -1] },
-    dash: { period: '12m', owner: '', region: '' },
+    dash: { period: DEFAULT_PERIOD, owner: '', region: '', tab: 'eng', chart: 'month' },
   };
 
   // ------------------------------------------------------------ rules
@@ -214,7 +217,7 @@
     $('#drawer-close').addEventListener('click', closeDrawer);
     $('#form-cancel').addEventListener('click', closeDrawer);
     $('#drawer-scrim').addEventListener('click', closeDrawer);
-    $('#theme-btn').addEventListener('click', cycleTheme);
+    initThemeSwitch();
     $$('.drawer-tabs button').forEach(b => b.addEventListener('click', () => drawerTab(b.dataset.dtab)));
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
     window.addEventListener('resize', debounce(() => { if (S.view === 'dashboard') drawCharts(); }, 150));
@@ -224,20 +227,36 @@
     if (t && tokenValid(t)) { S.token = t; start(); } else showLogin();
   }
 
-  // theme: system -> light -> dark
+  // theme switch: Light / System / Dark
   function currentTheme() { return document.documentElement.dataset.theme || 'system'; }
-  function cycleTheme() {
-    const next = { system: 'light', light: 'dark', dark: 'system' }[currentTheme()];
-    if (next === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = next;
-    store('ca_theme', next === 'system' ? null : next);
+  function setTheme(t) {
+    if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+    store('ca_theme', t === 'system' ? null : t);
     paintTheme();
+    if (S.view === 'dashboard') drawCharts();
   }
   function paintTheme() {
     const t = currentTheme();
-    const btn = $('#theme-btn');
-    btn.querySelector('.ico').outerHTML = icon({ system: 'monitor', light: 'sun', dark: 'moon' }[t]);
-    const label = 'Theme: ' + t[0].toUpperCase() + t.slice(1) + ' (click to change)';
-    btn.title = label; btn.setAttribute('aria-label', label);
+    $$('#theme-switch [data-theme-set]').forEach(b => {
+      const on = b.dataset.themeSet === t;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', on);
+      b.tabIndex = on ? 0 : -1;
+    });
+  }
+  function initThemeSwitch() {
+    const box = $('#theme-switch');
+    const order = ['light', 'system', 'dark'];
+    $$('[data-theme-set]', box).forEach(b => b.addEventListener('click', () => setTheme(b.dataset.themeSet)));
+    // radio-group keyboard pattern: arrows move the choice
+    box.addEventListener('keydown', e => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      e.preventDefault();
+      const i = order.indexOf(currentTheme());
+      const next = order[(i + (e.key === 'ArrowRight' ? 1 : order.length - 1)) % order.length];
+      setTheme(next);
+      $(`[data-theme-set="${next}"]`, box).focus();
+    });
   }
 
   function go(view, filters) {
@@ -338,19 +357,14 @@
     const months = last12Months();
     const ownerOpts = (S.lists.Owner || []);
     const regionOpts = (S.lists.Region || []);
-    const listBase = () => {
-      const f = {};
-      if (D.owner) f.Owner = D.owner === '_none' ? '_blank' : D.owner;
-      if (D.region) f.Region = D.region === '_none' ? '_blank' : D.region;
-      return f;
-    };
-    const scopeLabel = [D.owner ? (D.owner === '_none' ? 'Unassigned' : D.owner) : 'Whole team', D.region ? (D.region === '_none' ? 'No region' : D.region) : 'all regions'].join(' · ');
+    const B = {};
+    if (D.owner) B.Owner = D.owner === '_none' ? '_blank' : D.owner;
+    if (D.region) B.Region = D.region === '_none' ? '_blank' : D.region;
+    const withB = x => Object.assign({}, x, B);
 
-    // spark series
+    // monthly series
     const newPerMonth = months.map(mo => m.clients.filter(r => (refDate(r, 'pocs') || '').slice(0, 7) === mo.key).length);
     const delPerMonth = months.map(mo => m.clients.filter(r => DELIVERED.includes(r.Status) && (r['Actual Date'] || '').slice(0, 7) === mo.key).length);
-
-    // stacked monthly by type
     const TYPES = [['Demo', 'var(--s1)'], ['PoC', 'var(--s2)'], ['Discussion', 'var(--s3)'], ['Not set', 'var(--s-none)']];
     const byMonth = months.map(mo => {
       const v = {};
@@ -362,7 +376,6 @@
     const usedTypes = TYPES.filter(([t]) => byMonth.some(b => b.values[t]));
     CHARTS = { columns: { data: byMonth, series: usedTypes.length ? usedTypes : TYPES.slice(0, 3) } };
 
-    // pipeline mix (status buckets), in period scope + all live work
     const BUCKETS = [
       ['Active', 'var(--s1)', r => ['Not Started', 'Ongoing', 'Pending'].includes(r.Status), { _active: 1 }],
       ['Delivered', 'var(--s2)', r => DELIVERED.includes(r.Status), { _delivered: 1 }],
@@ -373,113 +386,110 @@
     const mixRows = m.clients.filter(r => inWin(refDate(r, 'pocs'), w) || ACTIVE.includes(r.Status));
     const mix = BUCKETS.map(([name, color, fn, filt]) => ({ name, color, n: mixRows.filter(fn).length, filt })).filter(b => b.n);
 
-    // team health
-    const owners = ownerOpts.concat(['_none']);
-    const team = owners.map(o => {
+    const team = ownerOpts.concat(['_none']).map(o => {
       const op = S.pocs.filter(r => o === '_none' ? !r.Owner : r.Owner === o);
       const or = S.presales.filter(r => o === '_none' ? !r.Owner : r.Owner === o);
-      const mm = measure(op, or, w);
-      return { o, name: o === '_none' ? 'Unassigned' : o, m: mm, gapsN: op.filter(r => gaps(r, 'pocs').length).length + or.filter(r => gaps(r, 'presales').length).length };
+      return { o, name: o === '_none' ? 'Unassigned' : o, m: measure(op, or, w), gapsN: op.filter(r => gaps(r, 'pocs').length).length + or.filter(r => gaps(r, 'presales').length).length };
     }).filter(t => t.m.all);
 
-    // needs attention
     const attn = [];
     P.forEach(r => {
       if (isOverdue(r, 'pocs')) attn.push({ key: 'pocs', r, sev: r.Priority === 'High' ? 'critical' : 'serious', why: `Overdue by ${overdueDays(r, 'pocs')} days`, rank: overdueDays(r, 'pocs') + (r.Priority === 'High' ? 1e4 : 0) });
-      else if (ACTIVE.includes(r.Status) && !r.Owner && r.Account !== 'Internal') attn.push({ key: 'pocs', r, sev: 'serious', why: 'Active but nobody owns it', rank: 5000 });
+      else if (ACTIVE.includes(r.Status) && !r.Owner && r.Account !== 'Internal') attn.push({ key: 'pocs', r, sev: 'serious', why: 'Live but nobody owns it', rank: 5000 });
       else if (DELIVERED.includes(r.Status) && !r['Actual Date'] && inWin(refDate(r, 'pocs') || TODAY, w)) attn.push({ key: 'pocs', r, sev: 'warning', why: 'Done, but no delivery date', rank: 10 });
-    });
-    R.forEach(r => {
-      if (isOverdue(r, 'presales')) attn.push({ key: 'presales', r, sev: r.Priority === 'High' ? 'critical' : 'serious', why: `Due date passed ${overdueDays(r, 'presales')} days ago`, rank: overdueDays(r, 'presales') + (r.Priority === 'High' ? 1e4 : 0) + 100 });
     });
     const sevRank = { critical: 0, serious: 1, warning: 2 };
     attn.sort((a, b) => sevRank[a.sev] - sevRank[b.sev] || b.rank - a.rank);
 
-    // regions + use cases (period)
     const regionCounts = countBy(m.inP, 'Region');
-    const useCounts = countBy(m.inP.filter(r => r['Use Case']), 'Use Case').slice(0, 7);
+    const useCounts = countBy(m.inP.filter(r => r['Use Case']), 'Use Case').slice(0, 8);
 
     // presales
     const preOpen = R.filter(r => ACTIVE.includes(r.Status));
     const preRfp = preOpen.filter(r => r.Kind === 'RFP/Tender');
     const due14 = preOpen.filter(r => r['Due Date'] && r['Due Date'] >= TODAY && r['Due Date'] <= addDays(14));
-    const upcoming = preOpen.filter(r => r['Due Date']).sort((a, b) => a['Due Date'].localeCompare(b['Due Date'])).slice(0, 6);
+    const upcoming = preOpen.filter(r => r['Due Date'] && r['Due Date'] >= TODAY).sort((a, b) => a['Due Date'].localeCompare(b['Due Date']));
+    const overdueR = preOpen.filter(r => isOverdue(r, 'presales')).sort((a, b) => a['Due Date'].localeCompare(b['Due Date']));
+    const noDue = preOpen.filter(r => !r['Due Date'] && r.Kind !== 'Internal');
     const preMix = BUCKETS.map(([name, color, fn, filt]) => ({ name, color, n: R.filter(fn).length, filt })).filter(b => b.n);
+    const kindCounts = countBy(R, 'Kind');
 
     const meters = [
       ['delivery', 'Delivery on track', 'Live work that is not past its expected or due date', `${m.activeAll - m.overdueP.length - m.overdueR.length} of ${m.activeAll} live items on time`],
       ['data', 'Data completeness', 'Records with every required field filled', `${m.complete} of ${m.all} records complete`],
-      ['outcomes', 'Outcome tracking', 'Finished PoCs and demos with a recorded result, in period', `${m.recorded} of ${m.finishedPD.length} have Won / Lost / No decision`],
+      ['outcomes', 'Outcome tracking', 'Finished PoCs and demos with a recorded result, in period', `${m.recorded} of ${m.finishedPD.length} with a result`],
       ['conversion', 'Win rate', 'Won out of decided (won + lost), in period. Needs 3 or more decided', m.decided.length ? `${m.won} won · ${m.lost} lost` : 'No decided outcomes yet'],
     ];
 
+    // chart card with tabs: month / region / use case
+    const ct = D.chart;
+    const chartBody = ct === 'month'
+      ? `<div class="legend">${CHARTS.columns.series.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join('')}</div><div class="chart fill-chart" id="ch-columns"></div>`
+      : ct === 'region' ? hbars(regionCounts, 'Region', B) : hbars(useCounts, '_q', B);
+    const chartTable = ct === 'month'
+      ? dataTable(['Month'].concat(CHARTS.columns.series.map(s => s[0])).concat(['Total']), byMonth.map(b => [b.long].concat(CHARTS.columns.series.map(s => b.values[s[0]])).concat([CHARTS.columns.series.reduce((a, s) => a + b.values[s[0]], 0)])))
+      : dataTable([ct === 'region' ? 'Region' : 'Use case', 'Engagements'], (ct === 'region' ? regionCounts : useCounts).map(([k, n]) => [k, n]));
+    const chartTabs = `<div class="seg sm" role="tablist" aria-label="Chart">${[['month', 'By month'], ['region', 'By region'], ['use', 'By use case']].map(([k, l]) => `<button role="tab" aria-selected="${ct === k}" class="${ct === k ? 'on' : ''}" data-chart="${k}">${l}</button>`).join('')}</div>`;
+
+    const engagementsView = `
+      <div class="dash-top">
+        <section class="card health" aria-label="Overall health">
+          <div class="health-score">
+            <div class="kicker">Overall health</div>
+            ${ringSvg(m.score, hb.cls)}
+            <span class="state ${hb.cls}" title="80+ healthy · 60–79 needs attention · 40–59 at risk · below 40 critical">${icon(hb.icon)}${hb.label}</span>
+          </div>
+          <div class="health-meters">${meters.map(([k, name, help, foot]) => meterRow(k, name, help, foot, m.sub[k])).join('')}</div>
+        </section>
+        <div class="tiles">
+          ${tile('Engagements', m.inP.length, prev && prev.inP.length, true, newPerMonth, 'client engagements in period', { f: B })}
+          ${tile('Delivered', m.delivered.length, prev && prev.delivered.length, true, delPerMonth, 'done or closed in period', { f: withB({ _delivered: 1 }) })}
+          ${tile('Win rate', m.winRate == null ? '–' : Math.round(m.winRate) + '%', prev && prev.winRate != null && m.winRate != null ? { pts: m.winRate - prev.winRate } : null, true, null, `${m.won} won · ${m.lost} lost`, { f: withB({ _decided: 1 }) })}
+          ${tile('Live now', m.activeP.length, null, true, null, `${m.activeP.filter(r => r.Priority === 'High').length} high priority`, { f: withB({ _active: 1 }) })}
+          ${tile('Overdue now', m.overdueP.length, null, false, null, m.activeP.length ? `of ${m.activeP.length} live` : 'nothing live', { f: withB({ _overdue: 1 }), bad: m.overdueP.length > 0 })}
+          ${tile('Need info', P.filter(r => gaps(r, 'pocs').length).length, null, false, null, 'records with gaps', { view: 'missing', f: { tab: 'pocs' }, bad: P.some(r => gaps(r, 'pocs').length) })}
+        </div>
+      </div>
+      <div class="dash-bottom">
+        ${card('Engagements', ct === 'month' ? 'Delivered per month, last 12 months, by type' : 'Client engagements in period', 'chart', chartBody, chartTable, chartTabs)}
+        ${card('Pipeline mix', 'In period plus everything still live', 'mix', segbar(mix, 'pocs', B), dataTable(['Group', 'Records', 'Share'], mix.map(x => [x.name, x.n, pct(x.n, sum(mix))])))}
+        ${card('Needs attention', attn.length ? `${attn.length} item${attn.length > 1 ? 's' : ''}, most urgent first` : 'Nothing urgent', 'attn', attnList(attn), null)}
+        ${card('Team health', 'Click a person to open their records', 'team', teamTable(team), null)}
+      </div>`;
+
+    const presalesView = `
+      <div class="dash-top pre">
+        <div class="tiles">
+          ${tile('Open requests', preOpen.length, null, true, null, `${R.length} requests in scope`, { view: 'presales', f: withB({ _active: 1 }) })}
+          ${tile('Open RFPs / tenders', preRfp.length, null, true, null, 'awaiting submission or decision', { view: 'presales', f: withB({ _active: 1, Kind: 'RFP/Tender' }) })}
+          ${tile('Due in 14 days', due14.length, null, true, null, due14.length ? 'next on ' + due14.map(r => r['Due Date']).sort()[0] : 'nothing due soon', { view: 'presales', f: withB({ _active: 1 }) })}
+          ${tile('Overdue', overdueR.length, null, false, null, 'due date passed, still open', { view: 'presales', f: withB({ _overdue: 1 }), bad: overdueR.length > 0 })}
+          ${tile('No due date', noDue.length, null, false, null, 'open client work without a deadline', { view: 'presales', f: withB({ _active: 1 }), bad: noDue.length > 0 })}
+          ${tile('Need info', R.filter(r => gaps(r, 'presales').length).length, null, false, null, 'records with gaps', { view: 'missing', f: { tab: 'presales' }, bad: R.some(r => gaps(r, 'presales').length) })}
+        </div>
+      </div>
+      <div class="dash-bottom">
+        ${card('Upcoming deadlines', 'Open requests by due date', 'upcoming', upcomingList(upcoming, 'No upcoming deadlines.'), null)}
+        ${card('Overdue requests', overdueR.length ? 'Oldest first' : 'Nothing overdue', 'overdue', upcomingList(overdueR, 'Nothing overdue. Nice.'), null)}
+        ${card('Presales pipeline', 'All requests in scope, by status', 'premix', segbar(preMix, 'presales', B), dataTable(['Group', 'Requests', 'Share'], preMix.map(x => [x.name, x.n, pct(x.n, sum(preMix))])))}
+        ${card('By kind', 'Client requests, RFPs and internal work', 'kind', hbars(kindCounts, 'Kind', B, 'presales'), dataTable(['Kind', 'Requests'], kindCounts))}
+      </div>`;
+
     $('#view').innerHTML = `
       <div class="page-head">
-        <div><h1>Division health</h1><p class="sub">Customer Advisory · ${esc(scopeLabel)} · ${esc(PERIODS.find(p => p[0] === D.period)[1].toLowerCase())}</p></div>
-        <div class="actions"><button class="btn primary" id="new-poc">${icon('plus')}New PoC / Demo</button></div>
+        <div class="ph-title">
+          <h1>Division health</h1>
+          <div class="seg" role="tablist" aria-label="Section">${[['eng', 'Engagements', 'flask'], ['pre', 'Presales', 'briefcase']].map(([k, l, ic]) => `<button role="tab" aria-selected="${D.tab === k}" class="${D.tab === k ? 'on' : ''}" data-dtab="${k}">${icon(ic)}${l}</button>`).join('')}</div>
+        </div>
+        <div class="filters" role="group" aria-label="Filters">
+          <div class="seg" role="radiogroup" aria-label="Period">${PERIODS.map(([k, l]) => `<button role="radio" aria-checked="${D.period === k}" class="${D.period === k ? 'on' : ''}" data-period="${k}">${l}</button>`).join('')}</div>
+          <select class="select ${D.owner ? 'on' : ''}" id="d-owner" aria-label="Owner"><option value="">Whole team</option>${ownerOpts.map(o => `<option value="${esc(o)}" ${D.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="_none" ${D.owner === '_none' ? 'selected' : ''}>Unassigned</option></select>
+          <select class="select ${D.region ? 'on' : ''}" id="d-region" aria-label="Region"><option value="">All regions</option>${regionOpts.map(o => `<option value="${esc(o)}" ${D.region === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="_none" ${D.region === '_none' ? 'selected' : ''}>No region</option></select>
+          ${D.owner || D.region || D.period !== DEFAULT_PERIOD ? '<button class="link-btn" id="d-reset">Reset</button>' : ''}
+          <button class="btn primary" id="new-poc">${icon('plus')}${D.tab === 'pre' ? 'New request' : 'New PoC / Demo'}</button>
+        </div>
       </div>
-
-      <div class="filters" role="group" aria-label="Filters">
-        <div class="seg" role="radiogroup" aria-label="Period">${PERIODS.map(([k, l]) => `<button role="radio" aria-checked="${D.period === k}" class="${D.period === k ? 'on' : ''}" data-period="${k}">${l}</button>`).join('')}</div>
-        <select class="select ${D.owner ? 'on' : ''}" id="d-owner" aria-label="Owner"><option value="">Whole team</option>${ownerOpts.map(o => `<option value="${esc(o)}" ${D.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="_none" ${D.owner === '_none' ? 'selected' : ''}>Unassigned</option></select>
-        <select class="select ${D.region ? 'on' : ''}" id="d-region" aria-label="Region"><option value="">All regions</option>${regionOpts.map(o => `<option value="${esc(o)}" ${D.region === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="_none" ${D.region === '_none' ? 'selected' : ''}>No region</option></select>
-        ${D.owner || D.region || D.period !== '12m' ? '<button class="link-btn" id="d-reset">Reset</button>' : ''}
-      </div>
-
-      <div class="grid-health">
-        <section class="card hero" aria-label="Overall health score">
-          <div class="kicker">Overall health</div>
-          ${ringSvg(m.score, hb.cls)}
-          <span class="state ${hb.cls}">${icon(hb.icon)}${hb.label}</span>
-          <p class="explain">Average of the four health checks. 80+ healthy · 60–79 needs attention · 40–59 at risk · below 40 critical.</p>
-        </section>
-        <section class="card meters" aria-label="Health checks">
-          <div class="meters-head"><h3>Health checks</h3><span class="muted" style="font-size:12px">Click a check to see the records behind it</span></div>
-          ${meters.map(([k, name, help, foot]) => meterHtml(k, name, help, foot, m.sub[k])).join('')}
-        </section>
-      </div>
-
-      <div class="grid-kpi">
-        ${tile('Engagements', m.inP.length, prev && prev.inP.length, true, newPerMonth, 'client engagements in period', { f: listBase() })}
-        ${tile('Delivered', m.delivered.length, prev && prev.delivered.length, true, delPerMonth, 'done or closed in period', { f: Object.assign({ _delivered: 1 }, listBase()) })}
-        ${tile('Win rate', m.winRate == null ? '–' : Math.round(m.winRate) + '%', prev && prev.winRate != null && m.winRate != null ? { pts: m.winRate - prev.winRate } : null, true, null, `${m.won} won · ${m.lost} lost`, { f: Object.assign({ _decided: 1 }, listBase()) })}
-        ${tile('Active now', m.activeP.length, null, true, null, `${m.activeP.filter(r => r.Priority === 'High').length} high priority`, { f: Object.assign({ _active: 1 }, listBase()) })}
-        ${tile('Overdue now', m.overdueP.length, null, false, null, m.activeP.length ? `of ${m.activeP.length} live engagements` : 'nothing live', { f: Object.assign({ _overdue: 1 }, listBase()), bad: m.overdueP.length > 0 })}
-      </div>
-
-      <div class="grid-2">
-        ${card('Delivered per month', 'Last 12 months, by engagement type', 'columns',
-          `<div class="legend">${CHARTS.columns.series.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join('')}</div><div class="chart" id="ch-columns" style="height:240px"></div>`,
-          dataTable(['Month'].concat(CHARTS.columns.series.map(s => s[0])).concat(['Total']), byMonth.map(b => [b.long].concat(CHARTS.columns.series.map(s => b.values[s[0]])).concat([CHARTS.columns.series.reduce((a, s) => a + b.values[s[0]], 0)]))))}
-        ${card('Pipeline mix', 'Client engagements in period plus everything still live', 'mix', segbar(mix, 'pocs', listBase()),
-          dataTable(['Group', 'Records', 'Share'], mix.map(x => [x.name, x.n, pct(x.n, sum(mix))])))}
-      </div>
-
-      <div class="grid-2">
-        ${card('Team health', 'Per owner. Click a row to open their records', 'team', teamTable(team),
-          dataTable(['Owner', 'Active', 'Overdue', 'Gaps', 'Delivered', 'Win rate', 'Health'], team.map(t => [t.name, t.m.activeP.length + t.m.activeR.length, t.m.overdueP.length + t.m.overdueR.length, t.gapsN, t.m.delivered.length, t.m.winRate == null ? '–' : Math.round(t.m.winRate) + '%', t.m.score == null ? '–' : Math.round(t.m.score)])))}
-        ${card('Needs attention', attn.length ? `${attn.length} item${attn.length > 1 ? 's' : ''}, most urgent first` : 'Nothing urgent', 'attn', attnList(attn.slice(0, 7)), null)}
-      </div>
-
-      <div class="grid-2e">
-        ${card('Engagements by region', 'Client engagements in period', 'region', hbars(regionCounts, 'Region', listBase()),
-          dataTable(['Region', 'Engagements'], regionCounts.map(([k, n]) => [k, n])))}
-        ${card('Top use cases', 'Most frequent in period', 'use', hbars(useCounts, '_q', listBase()),
-          dataTable(['Use case', 'Engagements'], useCounts.map(([k, n]) => [k, n])))}
-      </div>
-
-      <div class="section-title">Presales</div>
-      <div class="grid-4">
-        ${tile('Open requests', preOpen.length, null, true, null, `${R.length} in scope overall`, { view: 'presales', f: Object.assign({ _active: 1 }, listBase()) })}
-        ${tile('Open RFPs / tenders', preRfp.length, null, true, null, 'awaiting submission or decision', { view: 'presales', f: Object.assign({ _active: 1, Kind: 'RFP/Tender' }, listBase()) })}
-        ${tile('Due in 14 days', due14.length, null, true, null, due14.length ? 'next: ' + due14.map(r => r['Due Date']).sort()[0] : 'nothing due soon', { view: 'presales', f: Object.assign({ _active: 1 }, listBase()) })}
-        ${tile('Overdue', m.overdueR.length, null, false, null, 'due date passed, still open', { view: 'presales', f: Object.assign({ _overdue: 1 }, listBase()), bad: m.overdueR.length > 0 })}
-      </div>
-      <div class="grid-2">
-        ${card('Upcoming deadlines', 'Open presales requests by due date', 'upcoming', upcomingList(upcoming), null)}
-        ${card('Presales pipeline', 'All presales requests in scope', 'premix', segbar(preMix, 'presales', listBase()),
-          dataTable(['Group', 'Requests', 'Share'], preMix.map(x => [x.name, x.n, pct(x.n, sum(preMix))])))}
-      </div>`;
+      <div class="dash ${D.tab === 'pre' ? 'is-pre' : ''}">${D.tab === 'pre' ? presalesView : engagementsView}</div>`;
 
     bindDashboard();
     drawCharts();
@@ -488,10 +498,12 @@
   function bindDashboard() {
     const v = $('#view');
     $$('[data-period]', v).forEach(b => b.onclick = () => { S.dash.period = b.dataset.period; renderDashboard(); });
+    $$('[data-dtab]', v).forEach(b => b.onclick = () => { S.dash.tab = b.dataset.dtab; renderDashboard(); });
+    $$('[data-chart]', v).forEach(b => b.onclick = () => { S.dash.chart = b.dataset.chart; renderDashboard(); });
     $('#d-owner').onchange = e => { S.dash.owner = e.target.value; renderDashboard(); };
     $('#d-region').onchange = e => { S.dash.region = e.target.value; renderDashboard(); };
-    if ($('#d-reset')) $('#d-reset').onclick = () => { S.dash = { period: '12m', owner: '', region: '' }; renderDashboard(); };
-    $('#new-poc').onclick = () => openDrawer('pocs', null);
+    if ($('#d-reset')) $('#d-reset').onclick = () => { Object.assign(S.dash, { period: DEFAULT_PERIOD, owner: '', region: '' }); renderDashboard(); };
+    $('#new-poc').onclick = () => openDrawer(S.dash.tab === 'pre' ? 'presales' : 'pocs', null);
     $$('[data-go]', v).forEach(el => {
       const fire = () => go(el.dataset.go, JSON.parse(el.dataset.f));
       el.addEventListener('click', fire);
@@ -511,7 +523,7 @@
       b.setAttribute('aria-pressed', showTable);
       if (!showTable) drawCharts();
     });
-    $$('.segbar > div, .meter[data-tip], .hbar', v).forEach(el => {
+    $$('.segbar > div, .hbar', v).forEach(el => {
       el.addEventListener('mouseenter', e => showTip(e, el.dataset.tipTitle, JSON.parse(el.dataset.tipRows || '[]')));
       el.addEventListener('mousemove', moveTip);
       el.addEventListener('mouseleave', hideTip);
@@ -519,10 +531,10 @@
   }
 
   // ---- building blocks
-  function card(title, sub, id, body, table) {
-    return `<section class="card" aria-labelledby="t-${id}">
-      <div class="card-head"><div><h3 id="t-${id}">${esc(title)}</h3><p class="sub">${esc(sub)}</p></div>
-      ${table ? `<button class="toggle-table" aria-pressed="false">${icon('table')}Table</button>` : ''}</div>
+  function card(title, sub, id, body, table, extra) {
+    return `<section class="card dcard" aria-labelledby="t-${id}">
+      <div class="card-head"><div class="ch-text"><h3 id="t-${id}">${esc(title)}</h3><p class="sub">${esc(sub)}</p></div>
+      <div class="ch-tools">${extra || ''}${table ? `<button class="toggle-table" aria-pressed="false" title="Show the numbers as a table">${icon('table')}Table</button>` : ''}</div></div>
       <div class="card-body"><div class="chart-view">${body}</div>${table ? `<div class="table-view hidden">${table}</div>` : ''}</div>
     </section>`;
   }
@@ -531,23 +543,23 @@
     const r = 80, c = 2 * Math.PI * r;
     const v = score == null ? 0 : Math.max(0, Math.min(100, score));
     const color = cls === 'na' ? 'var(--ink-3)' : `var(--${cls})`;
-    return `<div class="ring">
+    return `<div class="ring" role="img" aria-label="Health score ${score == null ? 'not available' : Math.round(score) + ' out of 100'}">
       <svg viewBox="0 0 188 188" aria-hidden="true">
-        <circle cx="94" cy="94" r="${r}" fill="none" stroke-width="14" style="stroke:color-mix(in srgb, ${color} 16%, var(--surface))"/>
-        <circle cx="94" cy="94" r="${r}" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:${color}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${(c * (1 - v / 100)).toFixed(1)}"/>
+        <circle cx="94" cy="94" r="${r}" fill="none" stroke-width="16" style="stroke:color-mix(in srgb, ${color} 16%, var(--surface))"/>
+        <circle cx="94" cy="94" r="${r}" fill="none" stroke-width="16" stroke-linecap="round" style="stroke:${color}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${(c * (1 - v / 100)).toFixed(1)}"/>
       </svg>
-      <div class="val"><div class="score">${score == null ? '–' : Math.round(score)}</div><div class="of">out of 100</div></div>
+      <div class="val"><div class="score">${score == null ? '–' : Math.round(score)}</div><div class="of">/ 100</div></div>
     </div>`;
   }
 
-  function meterHtml(key, name, help, foot, score) {
+  function meterRow(key, name, help, foot, score) {
     const b = band(score);
     const color = b.cls === 'na' ? 'var(--ink-3)' : `var(--${b.cls})`;
     const go = { delivery: ['pocs', { _overdue: 1 }], data: ['missing', {}], outcomes: ['pocs', { _noOutcome: 1 }], conversion: ['pocs', { _decided: 1 }] }[key];
-    return `<div class="meter" role="button" tabindex="0" data-go="${go[0]}" data-f='${escAttr(JSON.stringify(go[1]))}' style="cursor:pointer" title="${esc(help)}">
-      <div class="meter-top"><span><span class="meter-name">${esc(name)}</span><div class="meter-help">${esc(help)}</div></span><span class="meter-val">${score == null ? '–' : Math.round(score)}<small>${score == null ? '' : ' / 100'}</small></span></div>
+    return `<div class="mrow" role="button" tabindex="0" data-go="${go[0]}" data-f='${escAttr(JSON.stringify(go[1]))}' title="${esc(help)}. Click to see the records.">
+      <div class="mrow-top"><span class="mrow-name">${esc(name)}</span><span class="mrow-val">${score == null ? '–' : Math.round(score)}</span></div>
       <div class="meter-bar" style="background:color-mix(in srgb, ${color} 16%, var(--surface))"><span style="width:${score == null ? 0 : Math.max(2, score)}%;background:${color}"></span></div>
-      <div class="meter-foot"><span>${esc(foot)}</span><span class="state ${b.cls}">${icon(b.icon)}${b.label}</span></div>
+      <div class="mrow-foot"><span>${esc(foot)}</span><span class="state sm ${b.cls}">${icon(b.icon)}${b.label}</span></div>
     </div>`;
   }
 
@@ -597,7 +609,7 @@
     return `<div class="segbar" role="img" aria-label="${esc(parts.map(p => `${p.name} ${p.n}`).join(', '))}">${blocks}</div><div class="seglist">${list}</div>`;
   }
 
-  function hbars(entries, field, base) {
+  function hbars(entries, field, base, view = 'pocs') {
     if (!entries.length) return '<div class="empty">No data in this scope</div>';
     const top = entries.filter(e => e[0] !== '(not set)').slice(0, 7);
     const none = entries.find(e => e[0] === '(not set)');
@@ -606,7 +618,7 @@
     return `<div class="hbars">${rows.map(([k, n]) => {
       const f = Object.assign({}, base);
       if (field === '_q') f._q = k; else f[field] = k === '(not set)' ? '_blank' : k;
-      return `<div class="hbar" role="button" tabindex="0" data-go="pocs" data-f='${escAttr(JSON.stringify(f))}' data-tip-title="${esc(k)}" data-tip-rows='${escAttr(JSON.stringify([{ c: k === '(not set)' ? 'var(--s-none)' : 'var(--s1)', l: 'Engagements', v: n }]))}'>
+      return `<div class="hbar" role="button" tabindex="0" data-go="${view}" data-f='${escAttr(JSON.stringify(f))}' data-tip-title="${esc(k)}" data-tip-rows='${escAttr(JSON.stringify([{ c: k === '(not set)' ? 'var(--s-none)' : 'var(--s1)', l: 'Records', v: n }]))}'>
         <span class="name">${esc(k)}</span><span class="track"><span class="fill ${k === '(not set)' ? 'none' : ''}" style="width:${(100 * n / max).toFixed(1)}%"></span></span><span class="n">${n}</span></div>`;
     }).join('')}</div>`;
   }
@@ -614,7 +626,7 @@
   function teamTable(team) {
     if (!team.length) return '<div class="empty">No records in this scope</div>';
     return `<div style="overflow-x:auto"><table class="team">
-      <thead><tr><th>Owner</th><th>Active</th><th>Overdue</th><th>Gaps</th><th>Delivered</th><th>Win rate</th><th>Health</th></tr></thead>
+      <thead><tr><th>Owner</th><th title="Live engagements and presales requests">Live</th><th>Overdue</th><th title="Records with missing information">Gaps</th><th>Health</th></tr></thead>
       <tbody>${team.map(t => {
         const b = band(t.m.score);
         const od = t.m.overdueP.length + t.m.overdueR.length;
@@ -623,8 +635,6 @@
           <td>${t.m.activeP.length + t.m.activeR.length}</td>
           <td class="${od ? 'warnv' : 'zero'}">${od}</td>
           <td class="${t.gapsN ? '' : 'zero'}">${t.gapsN}</td>
-          <td>${t.m.delivered.length}</td>
-          <td>${t.m.winRate == null ? '<span class="zero">–</span>' : Math.round(t.m.winRate) + '%'}</td>
           <td><span class="state ${b.cls}" title="${b.label}">${icon(b.icon)}${t.m.score == null ? '–' : Math.round(t.m.score)}</span></td>
         </tr>`;
       }).join('')}</tbody></table></div>`;
@@ -639,8 +649,8 @@
     </li>`).join('')}</ul>`;
   }
 
-  function upcomingList(items) {
-    if (!items.length) return `<div class="empty">${icon('good')}<div>No open requests with a due date.</div></div>`;
+  function upcomingList(items, emptyMsg) {
+    if (!items.length) return `<div class="empty">${icon('good')}<div>${esc(emptyMsg || 'Nothing here.')}</div></div>`;
     return `<ul class="attn">${items.map(r => {
       const d = daysBetween(TODAY, r['Due Date']);
       const sev = d < 0 ? 'critical' : d <= 7 ? 'warning' : 'good';
@@ -831,15 +841,15 @@
       <section class="card table-card">
         <div class="table-scroll">
           <table class="list">
-            <thead><tr><th aria-label="Data gaps" style="width:1%"></th>${COLS[key].map(([k, label]) => `<th data-sort="${esc(k)}" aria-sort="${k === sc ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(label)}${k === sc ? `<span class="arrow">${sd > 0 ? '↑' : '↓'}</span>` : ''}</th>`).join('')}</tr></thead>
+            <thead><tr><th aria-label="Data gaps" style="width:1%"></th>${COLS[key].map(([k, label]) => `<th data-sort="${esc(k)}" aria-sort="${k === sc ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(label)}${k === sc ? `<span class="arrow">${sd > 0 ? '↑' : '↓'}</span>` : ''}</th>`).join('')}<th class="th-actions"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody>${rows.map(r => {
               const g = problems(r, key);
-              return `<tr tabindex="0" data-id="${esc(r.ID)}"><td>${g.length ? `<span class="gap-flag" title="${esc(g.join('\n'))}">${icon('warning')}${g.length}</span>` : ''}</td>${COLS[key].map(c => `<td>${c[2](r)}</td>`).join('')}</tr>`;
+              return `<tr tabindex="0" data-id="${esc(r.ID)}"><td>${g.length ? `<span class="gap-flag" title="${esc(g.join('\n'))}">${icon('warning')}${g.length}</span>` : ''}</td>${COLS[key].map(c => `<td>${c[2](r)}</td>`).join('')}<td class="td-actions"><button class="btn sm edit-btn" data-edit="${esc(r.ID)}" aria-label="Edit ${esc(r.ID)}">${icon('pencil')}Edit</button></td></tr>`;
             }).join('')}</tbody>
           </table>
           ${rows.length ? '' : `<div class="empty">${icon('search')}<div>No records match these filters.</div></div>`}
         </div>
-        <div class="table-foot"><span>Showing ${rows.length} of ${S[key].length}</span><span>Click a row to open it · ${icon('warning').replace('class="ico"', 'class="ico" style="width:12px;height:12px;vertical-align:-2px;color:var(--warning-ink)"')} = has gaps or is overdue</span></div>
+        <div class="table-foot"><span>Showing ${rows.length} of ${S[key].length}</span><span>Click Edit (or any row) to update it · ${icon('warning').replace('class="ico"', 'class="ico" style="width:12px;height:12px;vertical-align:-2px;color:var(--warning-ink)"')} = has gaps or is overdue</span></div>
       </section>`;
 
     const q = $('#q');
@@ -904,7 +914,7 @@
       </div>
       <section class="card table-card">
         <div class="table-scroll"><table class="list">
-          <thead><tr><th>Importance</th><th>ID</th><th>Record</th><th>Owner</th><th>Status</th><th>What to fill or fix</th></tr></thead>
+          <thead><tr><th>Importance</th><th>ID</th><th>Record</th><th>Owner</th><th>Status</th><th>What to fill or fix</th><th class="th-actions"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>${rows.map(x => `<tr tabindex="0" data-k="${x.key}" data-id="${esc(x.r.ID)}">
             <td><span class="sev ${x.sev}">${icon(SEV_ICON[x.sev])}${x.sev}</span></td>
             <td><span class="id">${esc(x.r.ID)}</span></td>
@@ -912,6 +922,7 @@
             <td>${ownerCell(x.r.Owner)}</td>
             <td>${x.r.Status ? `<span class="pill ${statusClass(x.r.Status)}">${esc(x.r.Status)}</span>` : '<span class="unassigned">—</span>'}</td>
             <td class="issues">${x.p.map(p => `<span class="issue-chip">${esc(p)}</span>`).join('')}</td>
+            <td class="td-actions"><button class="btn sm edit-btn" aria-label="Fix ${esc(x.r.ID)}">${icon('pencil')}Fix</button></td>
           </tr>`).join('')}</tbody>
         </table>${rows.length ? '' : `<div class="empty">${icon('good')}<div>Nothing missing here. Nice work.</div></div>`}</div>
         <div class="table-foot"><span>${rows.length} record${rows.length === 1 ? '' : 's'} need attention</span><span>Click a row to complete it</span></div>
@@ -1050,6 +1061,7 @@
     markRequired(key);
     form.onsubmit = e => { e.preventDefault(); submit(); };
 
+    $('#form-save').textContent = isNew ? 'Create' : 'Save changes';
     $('#history-tab').classList.toggle('hidden', isNew);
     drawerTab('details');
     $('#drawer-scrim').classList.remove('hidden');
@@ -1162,7 +1174,7 @@
       render();
     } catch (e) {
       $('#form-error').textContent = e.message;
-    } finally { btn.disabled = false; btn.textContent = 'Save'; }
+    } finally { btn.disabled = false; btn.textContent = orig.ID ? 'Save changes' : 'Create'; }
   }
 
   function closeDrawer() {
