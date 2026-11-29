@@ -1,0 +1,1130 @@
+/* CA Tracker - front end (GitHub Pages). Talks to the Apps Script API in apps-script/Code.gs */
+(function () {
+  'use strict';
+
+  const CFG = window.CA_CONFIG || {};
+  const CONFIGURED = !!(CFG.API_URL && CFG.GOOGLE_CLIENT_ID);
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const TODAY = iso(new Date());
+  const addDays = (n, from) => { const d = from ? new Date(from + 'T00:00') : new Date(); d.setDate(d.getDate() + n); return iso(d); };
+  const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00') - new Date(a + 'T00:00')) / 864e5);
+
+  // ------------------------------------------------------------ icons (lucide-style, stroke)
+  const ICONS = {
+    gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+    flask: '<path d="M10 2v7.31"/><path d="M14 9.3V2"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/>',
+    briefcase: '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>',
+    clipboard: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+    logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    good: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+    warning: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+    serious: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+    critical: '<path d="M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z"/><path d="m15 9-6 6M9 9l6 6"/>',
+    table: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M12 3v18"/>',
+    chart: '<path d="M3 3v18h18"/><path d="M7 16V9M12 16V5M17 16v-3"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+    up: '<path d="m18 15-6-6-6 6"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+  };
+  const icon = n => `<span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg></span>`;
+  const hydrateIcons = (root = document) => $$('[data-icon]', root).forEach(el => { el.outerHTML = icon(el.dataset.icon); });
+
+  // ------------------------------------------------------------ field definitions
+  const ACTIVE = ['Not Started', 'Ongoing', 'Pending', 'On Hold'];
+  const FINISHED = ['Done', 'Closed', 'Not Completed'];
+  const DELIVERED = ['Done', 'Closed'];
+  const DECIDED = ['Won', 'Lost'];
+  const RECORDED = ['Won', 'Lost', 'No Decision'];
+
+  const FIELDS = {
+    pocs: [
+      { k: 'ID', ro: true, g: 'Engagement' },
+      { k: 'Account', type: 'account', req: true, g: 'Engagement' },
+      { k: 'Activity', ph: 'e.g. Redemo SFD, Integration', g: 'Engagement' },
+      { k: 'Type', list: 'Type', req: true, g: 'Engagement' },
+      { k: 'Use Case', req: true, ph: 'e.g. AML, Fraud, Data Governance', g: 'Engagement' },
+      { k: 'Region', list: 'Region', req: true, g: 'Engagement' },
+      { k: 'Priority', list: 'Priority', req: true, g: 'Engagement' },
+      { k: 'Owner', list: 'Owner', req: true, g: 'People' },
+      { k: 'Sales Manager', g: 'People' },
+      { k: 'Contact Name', g: 'People' },
+      { k: 'Contact Email', type: 'email', g: 'People' },
+      { k: 'Status', list: 'Status', req: true, g: 'Progress' },
+      { k: 'Kickoff Date', type: 'date', g: 'Progress' },
+      { k: 'Expected Date', type: 'date', g: 'Progress' },
+      { k: 'Actual Date', type: 'date', reqIf: r => DELIVERED.includes(r.Status), g: 'Progress' },
+      { k: 'Next Action Deadline', type: 'date', g: 'Progress' },
+      { k: 'Outcome', list: 'Outcome', g: 'Result' },
+      { k: 'Notes', type: 'textarea', full: true, g: 'Result' },
+    ],
+    presales: [
+      { k: 'ID', ro: true, g: 'Request' },
+      { k: 'Title', req: true, full: true, g: 'Request' },
+      { k: 'Kind', list: 'Request Kind', req: true, g: 'Request' },
+      { k: 'Account', type: 'account', reqIf: r => r.Kind !== 'Internal', g: 'Request' },
+      { k: 'Linked PoC ID', type: 'poclink', g: 'Request' },
+      { k: 'Use Case', g: 'Request' },
+      { k: 'Region', list: 'Region', g: 'Request' },
+      { k: 'Priority', list: 'Priority', req: true, g: 'Request' },
+      { k: 'Owner', list: 'Owner', req: true, g: 'People' },
+      { k: 'Sales Manager', g: 'People' },
+      { k: 'Status', list: 'Status', req: true, g: 'Progress' },
+      { k: 'Start Date', type: 'date', g: 'Progress' },
+      { k: 'Due Date', type: 'date', reqIf: r => r.Kind !== 'Internal', g: 'Progress' },
+      { k: 'Completed Date', type: 'date', g: 'Progress' },
+      { k: 'Outcome', list: 'Outcome', g: 'Result' },
+      { k: 'Notes', type: 'textarea', full: true, g: 'Result' },
+    ],
+  };
+  const FILTERS = { pocs: ['Owner', 'Status', 'Type', 'Region', 'Outcome'], presales: ['Owner', 'Status', 'Kind', 'Region'] };
+  const LIST_FOR = { Kind: 'Request Kind' };
+  const NAMES = { pocs: 'PoCs & Demos', presales: 'Presales' };
+  const SINGULAR = { pocs: 'PoC / Demo', presales: 'Presales request' };
+
+  // ------------------------------------------------------------ state
+  const S = {
+    token: null, me: null, lists: {}, pocs: [], presales: [],
+    view: 'dashboard',
+    f: { pocs: {}, presales: {}, missing: {} },
+    sort: { pocs: ['ID', -1], presales: ['ID', -1] },
+    dash: { period: '12m', owner: '', region: '' },
+  };
+
+  // ------------------------------------------------------------ rules
+  const isOverdue = (r, key) => key === 'pocs'
+    ? ACTIVE.includes(r.Status) && r['Expected Date'] && r['Expected Date'] < TODAY && !r['Actual Date']
+    : ACTIVE.includes(r.Status) && r['Due Date'] && r['Due Date'] < TODAY;
+  const overdueDays = (r, key) => daysBetween(key === 'pocs' ? r['Expected Date'] : r['Due Date'], TODAY);
+
+  /** data gaps (not counting "overdue", which is a delivery problem, not missing data) */
+  function gaps(rec, key) {
+    const out = [];
+    FIELDS[key].forEach(f => {
+      const need = f.req || (f.reqIf && f.reqIf(rec));
+      if (need && !rec[f.k]) out.push(f.k);
+    });
+    if (key === 'pocs' && FINISHED.includes(rec.Status) && ['PoC', 'Demo'].includes(rec.Type) && !RECORDED.includes(rec.Outcome)) out.push('Outcome');
+    return out;
+  }
+  function problems(rec, key) {
+    const p = gaps(rec, key).map(g => g + ' missing');
+    if (isOverdue(rec, key)) p.push(`Overdue ${overdueDays(rec, key)}d`);
+    return p;
+  }
+  const sevOf = p => /^(Owner|Status|Type|Region|Account|Actual Date|Title)/.test(p) ? 'High' : /Overdue|Outcome|Due Date|Use Case|Priority/.test(p) ? 'Medium' : 'Low';
+  const SEV_ORDER = { High: 0, Medium: 1, Low: 2 };
+  const SEV_ICON = { High: 'critical', Medium: 'serious', Low: 'info' };
+
+  function band(score) {
+    if (score == null) return { cls: 'na', label: 'Not enough data', icon: 'info' };
+    if (score >= 80) return { cls: 'good', label: 'Healthy', icon: 'good' };
+    if (score >= 60) return { cls: 'warning', label: 'Needs attention', icon: 'warning' };
+    if (score >= 40) return { cls: 'serious', label: 'At risk', icon: 'serious' };
+    return { cls: 'critical', label: 'Critical', icon: 'critical' };
+  }
+  function statusClass(s) {
+    if (DELIVERED.includes(s)) return 'good';
+    if (['Ongoing', 'Pending', 'Not Started'].includes(s)) return 'active';
+    if (s === 'On Hold') return 'warning';
+    if (s === 'Not Completed') return 'critical';
+    return 'neutral';
+  }
+
+  // ------------------------------------------------------------ api
+  async function api(action, payload = {}) {
+    const res = await fetch(CFG.API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // simple request: no CORS preflight
+      body: JSON.stringify(Object.assign({ action, token: S.token }, payload)),
+    });
+    const body = await res.json();
+    if (!body.ok) { if (body.auth) signOut(body.error); throw new Error(body.error); }
+    return body.data;
+  }
+
+  // ------------------------------------------------------------ auth
+  function tokenValid(t) {
+    try { return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000 > Date.now() + 60000; }
+    catch (e) { return false; }
+  }
+  function showLogin(msg) {
+    $('#app').classList.add('hidden');
+    $('#login').classList.remove('hidden');
+    loading(false);
+    $('#login-error').textContent = msg || '';
+    if (!CONFIGURED) return;
+    const init = () => {
+      if (!window.google || !google.accounts) return setTimeout(init, 200);
+      google.accounts.id.initialize({ client_id: CFG.GOOGLE_CLIENT_ID, auto_select: true,
+        callback: r => { S.token = r.credential; store('ca_token', r.credential, true); start(); } });
+      google.accounts.id.renderButton($('#google-btn'), { theme: 'outline', size: 'large', shape: 'rectangular', text: 'signin_with', width: 296 });
+      google.accounts.id.prompt();
+    };
+    init();
+  }
+  function signOut(msg) {
+    S.token = null;
+    store('ca_token', null, true);
+    if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
+    showLogin(msg);
+  }
+  function store(k, v, session) {
+    try { const s = session ? sessionStorage : localStorage; v == null ? s.removeItem(k) : s.setItem(k, v); } catch (e) { /* storage blocked */ }
+  }
+  function read(k, session) { try { return (session ? sessionStorage : localStorage).getItem(k); } catch (e) { return null; } }
+
+  // ------------------------------------------------------------ boot
+  async function start() {
+    $('#login').classList.add('hidden');
+    loading(true);
+    try {
+      const d = await api('bootstrap');
+      S.me = d.me; S.lists = d.lists; S.pocs = d.pocs; S.presales = d.presales;
+      $('#me-avatar').textContent = initials(S.me.name);
+      $('#me-avatar').title = `${S.me.name} · ${S.me.role || 'Member'}`;
+      $('#app').classList.remove('hidden');
+      const saved = read('ca_view');
+      if (saved && ['dashboard', 'pocs', 'presales', 'missing'].includes(saved)) S.view = saved;
+      render();
+    } catch (e) {
+      showLogin(e.message);
+    } finally { loading(false); }
+  }
+
+  function init() {
+    hydrateIcons();
+    $$('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.view)));
+    $('#brand-link').addEventListener('click', e => { e.preventDefault(); go('dashboard'); });
+    $('#signout').addEventListener('click', () => signOut());
+    $('#drawer-close').addEventListener('click', closeDrawer);
+    $('#form-cancel').addEventListener('click', closeDrawer);
+    $('#drawer-scrim').addEventListener('click', closeDrawer);
+    $('#theme-btn').addEventListener('click', cycleTheme);
+    $$('.drawer-tabs button').forEach(b => b.addEventListener('click', () => drawerTab(b.dataset.dtab)));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+    window.addEventListener('resize', debounce(() => { if (S.view === 'dashboard') drawCharts(); }, 150));
+    paintTheme();
+    if (!CONFIGURED) { showLogin('The app is not connected yet. Fill docs/config.js (see SETUP.md).'); return; }
+    const t = read('ca_token', true);
+    if (t && tokenValid(t)) { S.token = t; start(); } else showLogin();
+  }
+
+  // theme: system -> light -> dark
+  function currentTheme() { return document.documentElement.dataset.theme || 'system'; }
+  function cycleTheme() {
+    const next = { system: 'light', light: 'dark', dark: 'system' }[currentTheme()];
+    if (next === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = next;
+    store('ca_theme', next === 'system' ? null : next);
+    paintTheme();
+  }
+  function paintTheme() {
+    const t = currentTheme();
+    const btn = $('#theme-btn');
+    btn.querySelector('.ico').outerHTML = icon({ system: 'monitor', light: 'sun', dark: 'moon' }[t]);
+    const label = 'Theme: ' + t[0].toUpperCase() + t.slice(1) + ' (click to change)';
+    btn.title = label; btn.setAttribute('aria-label', label);
+  }
+
+  function go(view, filters) {
+    S.view = view;
+    store('ca_view', view);
+    if (filters) S.f[view] = filters;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  function render() {
+    $$('#tabs button').forEach(b => { const on = b.dataset.view === S.view; b.classList.toggle('active', on); b.setAttribute('aria-current', on ? 'page' : 'false'); });
+    const nGaps = S.pocs.filter(r => problems(r, 'pocs').length).length + S.presales.filter(r => problems(r, 'presales').length).length;
+    $('#n-missing').textContent = nGaps || '';
+    hideTip();
+    if (S.view === 'dashboard') renderDashboard();
+    else if (S.view === 'missing') renderMissing();
+    else renderList(S.view);
+    $('#view').classList.remove('fade-in'); void $('#view').offsetWidth; $('#view').classList.add('fade-in');
+  }
+
+  // ============================================================ OVERVIEW (health dashboard)
+  const PERIODS = [['30', '30 days'], ['90', '90 days'], ['ytd', 'Year to date'], ['12m', '12 months'], ['all', 'All time']];
+  const PREV_LABEL = { 30: 'vs prior 30 days', 90: 'vs prior 90 days', ytd: 'vs same period last year', '12m': 'vs prior 12 months' };
+
+  function windowFor(p) {
+    if (p === 'all') return { start: null, end: TODAY, prev: null };
+    let start, prevStart, prevEnd;
+    if (p === 'ytd') {
+      const y = Number(TODAY.slice(0, 4));
+      start = `${y}-01-01`; prevStart = `${y - 1}-01-01`; prevEnd = `${y - 1}${TODAY.slice(4)}`;
+    } else {
+      const n = p === '12m' ? 365 : Number(p);
+      start = addDays(-n); prevEnd = addDays(-1, start); prevStart = addDays(-n, start);
+    }
+    return { start, end: TODAY, prev: { start: prevStart, end: prevEnd } };
+  }
+  const inWin = (d, w) => !!d && (!w || !w.start || (d >= w.start && d <= w.end));
+  const refDate = (r, key) => key === 'pocs' ? (r['Actual Date'] || r['Expected Date'] || r['Kickoff Date']) : (r['Completed Date'] || r['Due Date'] || r['Start Date']);
+
+  function scoped(key) {
+    const { owner, region } = S.dash;
+    return S[key].filter(r => (!owner || (owner === '_none' ? !r.Owner : r.Owner === owner)) && (!region || (region === '_none' ? !r.Region : r.Region === region)));
+  }
+
+  /** every number on the overview comes from here, so tiles, meters and tables always agree */
+  function measure(pocs, pres, w) {
+    const clients = pocs.filter(r => r.Account !== 'Internal');
+    const inP = clients.filter(r => inWin(refDate(r, 'pocs'), w));
+    const delivered = clients.filter(r => DELIVERED.includes(r.Status) && inWin(r['Actual Date'], w));
+    const decided = inP.filter(r => DECIDED.includes(r.Outcome));
+    const won = decided.filter(r => r.Outcome === 'Won').length;
+    const finishedPD = inP.filter(r => FINISHED.includes(r.Status) && ['PoC', 'Demo'].includes(r.Type));
+    const recorded = finishedPD.filter(r => RECORDED.includes(r.Outcome)).length;
+    const activeP = clients.filter(r => ACTIVE.includes(r.Status));
+    const activeR = pres.filter(r => ACTIVE.includes(r.Status));
+    const overdueP = activeP.filter(r => isOverdue(r, 'pocs'));
+    const overdueR = activeR.filter(r => isOverdue(r, 'presales'));
+    const all = pocs.length + pres.length;
+    const complete = pocs.filter(r => !gaps(r, 'pocs').length).length + pres.filter(r => !gaps(r, 'presales').length).length;
+    const activeAll = activeP.length + activeR.length;
+
+    const sub = {
+      delivery: activeAll ? 100 * (1 - (overdueP.length + overdueR.length) / activeAll) : null,
+      data: all ? 100 * complete / all : null,
+      outcomes: finishedPD.length ? 100 * recorded / finishedPD.length : null,
+      conversion: decided.length >= 3 ? 100 * won / decided.length : null,
+    };
+    const vals = Object.values(sub).filter(v => v != null);
+    return {
+      clients, inP, delivered, decided, won, lost: decided.length - won, finishedPD, recorded,
+      activeP, activeR, overdueP, overdueR, all, complete, activeAll, sub,
+      score: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null,
+      winRate: decided.length ? 100 * won / decided.length : null,
+    };
+  }
+
+  function last12Months() {
+    const out = [];
+    const d = new Date(TODAY + 'T00:00'); d.setDate(1);
+    for (let i = 11; i >= 0; i--) {
+      const x = new Date(d.getFullYear(), d.getMonth() - i, 1);
+      out.push({ key: iso(x).slice(0, 7), short: x.toLocaleString('en', { month: 'short' }), long: x.toLocaleString('en', { month: 'long', year: 'numeric' }) });
+    }
+    return out;
+  }
+
+  let CHARTS = {}; // data for charts that need the container width
+
+  function renderDashboard() {
+    const D = S.dash;
+    const w = windowFor(D.period);
+    const P = scoped('pocs'), R = scoped('presales');
+    const m = measure(P, R, w);
+    const prev = w.prev ? measure(P, R, w.prev) : null;
+    const hb = band(m.score);
+    const months = last12Months();
+    const ownerOpts = (S.lists.Owner || []);
+    const regionOpts = (S.lists.Region || []);
+    const listBase = () => {
+      const f = {};
+      if (D.owner) f.Owner = D.owner === '_none' ? '_blank' : D.owner;
+      if (D.region) f.Region = D.region === '_none' ? '_blank' : D.region;
+      return f;
+    };
+    const scopeLabel = [D.owner ? (D.owner === '_none' ? 'Unassigned' : D.owner) : 'Whole team', D.region ? (D.region === '_none' ? 'No region' : D.region) : 'all regions'].join(' · ');
+
+    // spark series
+    const newPerMonth = months.map(mo => m.clients.filter(r => (refDate(r, 'pocs') || '').slice(0, 7) === mo.key).length);
+    const delPerMonth = months.map(mo => m.clients.filter(r => DELIVERED.includes(r.Status) && (r['Actual Date'] || '').slice(0, 7) === mo.key).length);
+
+    // stacked monthly by type
+    const TYPES = [['Demo', 'var(--s1)'], ['PoC', 'var(--s2)'], ['Discussion', 'var(--s3)'], ['Not set', 'var(--s-none)']];
+    const byMonth = months.map(mo => {
+      const v = {};
+      TYPES.forEach(([t]) => { v[t] = 0; });
+      m.clients.filter(r => DELIVERED.includes(r.Status) && (r['Actual Date'] || '').slice(0, 7) === mo.key)
+        .forEach(r => { v[TYPES.some(t => t[0] === r.Type) ? r.Type : 'Not set'] += 1; });
+      return Object.assign({ values: v }, mo);
+    });
+    const usedTypes = TYPES.filter(([t]) => byMonth.some(b => b.values[t]));
+    CHARTS = { columns: { data: byMonth, series: usedTypes.length ? usedTypes : TYPES.slice(0, 3) } };
+
+    // pipeline mix (status buckets), in period scope + all live work
+    const BUCKETS = [
+      ['Active', 'var(--s1)', r => ['Not Started', 'Ongoing', 'Pending'].includes(r.Status), { _active: 1 }],
+      ['Delivered', 'var(--s2)', r => DELIVERED.includes(r.Status), { _delivered: 1 }],
+      ['On hold', 'var(--s3)', r => r.Status === 'On Hold', { Status: 'On Hold' }],
+      ['Closed out', 'var(--s4)', r => ['Not Completed', 'Redirected', 'Redirected to Presales'].includes(r.Status), { Status: 'Not Completed' }],
+      ['No status', 'var(--s-none)', r => !r.Status, { Status: '_blank' }],
+    ];
+    const mixRows = m.clients.filter(r => inWin(refDate(r, 'pocs'), w) || ACTIVE.includes(r.Status));
+    const mix = BUCKETS.map(([name, color, fn, filt]) => ({ name, color, n: mixRows.filter(fn).length, filt })).filter(b => b.n);
+
+    // team health
+    const owners = ownerOpts.concat(['_none']);
+    const team = owners.map(o => {
+      const op = S.pocs.filter(r => o === '_none' ? !r.Owner : r.Owner === o);
+      const or = S.presales.filter(r => o === '_none' ? !r.Owner : r.Owner === o);
+      const mm = measure(op, or, w);
+      return { o, name: o === '_none' ? 'Unassigned' : o, m: mm, gapsN: op.filter(r => gaps(r, 'pocs').length).length + or.filter(r => gaps(r, 'presales').length).length };
+    }).filter(t => t.m.all);
+
+    // needs attention
+    const attn = [];
+    P.forEach(r => {
+      if (isOverdue(r, 'pocs')) attn.push({ key: 'pocs', r, sev: r.Priority === 'High' ? 'critical' : 'serious', why: `Overdue by ${overdueDays(r, 'pocs')} days`, rank: overdueDays(r, 'pocs') + (r.Priority === 'High' ? 1e4 : 0) });
+      else if (ACTIVE.includes(r.Status) && !r.Owner && r.Account !== 'Internal') attn.push({ key: 'pocs', r, sev: 'serious', why: 'Active but nobody owns it', rank: 5000 });
+      else if (DELIVERED.includes(r.Status) && !r['Actual Date'] && inWin(refDate(r, 'pocs') || TODAY, w)) attn.push({ key: 'pocs', r, sev: 'warning', why: 'Done, but no delivery date', rank: 10 });
+    });
+    R.forEach(r => {
+      if (isOverdue(r, 'presales')) attn.push({ key: 'presales', r, sev: r.Priority === 'High' ? 'critical' : 'serious', why: `Due date passed ${overdueDays(r, 'presales')} days ago`, rank: overdueDays(r, 'presales') + (r.Priority === 'High' ? 1e4 : 0) + 100 });
+    });
+    const sevRank = { critical: 0, serious: 1, warning: 2 };
+    attn.sort((a, b) => sevRank[a.sev] - sevRank[b.sev] || b.rank - a.rank);
+
+    // regions + use cases (period)
+    const regionCounts = countBy(m.inP, 'Region');
+    const useCounts = countBy(m.inP.filter(r => r['Use Case']), 'Use Case').slice(0, 7);
+
+    // presales
+    const preOpen = R.filter(r => ACTIVE.includes(r.Status));
+    const preRfp = preOpen.filter(r => r.Kind === 'RFP/Tender');
+    const due14 = preOpen.filter(r => r['Due Date'] && r['Due Date'] >= TODAY && r['Due Date'] <= addDays(14));
+    const upcoming = preOpen.filter(r => r['Due Date']).sort((a, b) => a['Due Date'].localeCompare(b['Due Date'])).slice(0, 6);
+    const preMix = BUCKETS.map(([name, color, fn, filt]) => ({ name, color, n: R.filter(fn).length, filt })).filter(b => b.n);
+
+    const meters = [
+      ['delivery', 'Delivery on track', 'Live work that is not past its expected or due date', `${m.activeAll - m.overdueP.length - m.overdueR.length} of ${m.activeAll} live items on time`],
+      ['data', 'Data completeness', 'Records with every required field filled', `${m.complete} of ${m.all} records complete`],
+      ['outcomes', 'Outcome tracking', 'Finished PoCs and demos with a recorded result, in period', `${m.recorded} of ${m.finishedPD.length} have Won / Lost / No decision`],
+      ['conversion', 'Win rate', 'Won out of decided (won + lost), in period. Needs 3 or more decided', m.decided.length ? `${m.won} won · ${m.lost} lost` : 'No decided outcomes yet'],
+    ];
+
+    $('#view').innerHTML = `
+      <div class="page-head">
+        <div><h1>Division health</h1><p class="sub">Customer Advisory · ${esc(scopeLabel)} · ${esc(PERIODS.find(p => p[0] === D.period)[1].toLowerCase())}</p></div>
+        <div class="actions"><button class="btn primary" id="new-poc">${icon('plus')}New PoC / Demo</button></div>
+      </div>
+
+      <div class="filters" role="group" aria-label="Filters">
+        <div class="seg" role="radiogroup" aria-label="Period">${PERIODS.map(([k, l]) => `<button role="radio" aria-checked="${D.period === k}" class="${D.period === k ? 'on' : ''}" data-period="${k}">${l}</button>`).join('')}</div>
+        <select class="select ${D.owner ? 'on' : ''}" id="d-owner" aria-label="Owner"><option value="">Whole team</option>${ownerOpts.map(o => `<option value="${esc(o)}" ${D.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="_none" ${D.owner === '_none' ? 'selected' : ''}>Unassigned</option></select>
+        <select class="select ${D.region ? 'on' : ''}" id="d-region" aria-label="Region"><option value="">All regions</option>${regionOpts.map(o => `<option value="${esc(o)}" ${D.region === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="_none" ${D.region === '_none' ? 'selected' : ''}>No region</option></select>
+        ${D.owner || D.region || D.period !== '12m' ? '<button class="link-btn" id="d-reset">Reset</button>' : ''}
+      </div>
+
+      <div class="grid-health">
+        <section class="card hero" aria-label="Overall health score">
+          <div class="kicker">Overall health</div>
+          ${ringSvg(m.score, hb.cls)}
+          <span class="state ${hb.cls}">${icon(hb.icon)}${hb.label}</span>
+          <p class="explain">Average of the four health checks. 80+ healthy · 60–79 needs attention · 40–59 at risk · below 40 critical.</p>
+        </section>
+        <section class="card meters" aria-label="Health checks">
+          <div class="meters-head"><h3>Health checks</h3><span class="muted" style="font-size:12px">Click a check to see the records behind it</span></div>
+          ${meters.map(([k, name, help, foot]) => meterHtml(k, name, help, foot, m.sub[k])).join('')}
+        </section>
+      </div>
+
+      <div class="grid-kpi">
+        ${tile('Engagements', m.inP.length, prev && prev.inP.length, true, newPerMonth, 'client engagements in period', { f: listBase() })}
+        ${tile('Delivered', m.delivered.length, prev && prev.delivered.length, true, delPerMonth, 'done or closed in period', { f: Object.assign({ _delivered: 1 }, listBase()) })}
+        ${tile('Win rate', m.winRate == null ? '–' : Math.round(m.winRate) + '%', prev && prev.winRate != null && m.winRate != null ? { pts: m.winRate - prev.winRate } : null, true, null, `${m.won} won · ${m.lost} lost`, { f: Object.assign({ _decided: 1 }, listBase()) })}
+        ${tile('Active now', m.activeP.length, null, true, null, `${m.activeP.filter(r => r.Priority === 'High').length} high priority`, { f: Object.assign({ _active: 1 }, listBase()) })}
+        ${tile('Overdue now', m.overdueP.length, null, false, null, m.activeP.length ? `of ${m.activeP.length} live engagements` : 'nothing live', { f: Object.assign({ _overdue: 1 }, listBase()), bad: m.overdueP.length > 0 })}
+      </div>
+
+      <div class="grid-2">
+        ${card('Delivered per month', 'Last 12 months, by engagement type', 'columns',
+          `<div class="legend">${CHARTS.columns.series.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join('')}</div><div class="chart" id="ch-columns" style="height:240px"></div>`,
+          dataTable(['Month'].concat(CHARTS.columns.series.map(s => s[0])).concat(['Total']), byMonth.map(b => [b.long].concat(CHARTS.columns.series.map(s => b.values[s[0]])).concat([CHARTS.columns.series.reduce((a, s) => a + b.values[s[0]], 0)]))))}
+        ${card('Pipeline mix', 'Client engagements in period plus everything still live', 'mix', segbar(mix, 'pocs', listBase()),
+          dataTable(['Group', 'Records', 'Share'], mix.map(x => [x.name, x.n, pct(x.n, sum(mix))])))}
+      </div>
+
+      <div class="grid-2">
+        ${card('Team health', 'Per owner. Click a row to open their records', 'team', teamTable(team),
+          dataTable(['Owner', 'Active', 'Overdue', 'Gaps', 'Delivered', 'Win rate', 'Health'], team.map(t => [t.name, t.m.activeP.length + t.m.activeR.length, t.m.overdueP.length + t.m.overdueR.length, t.gapsN, t.m.delivered.length, t.m.winRate == null ? '–' : Math.round(t.m.winRate) + '%', t.m.score == null ? '–' : Math.round(t.m.score)])))}
+        ${card('Needs attention', attn.length ? `${attn.length} item${attn.length > 1 ? 's' : ''}, most urgent first` : 'Nothing urgent', 'attn', attnList(attn.slice(0, 7)), null)}
+      </div>
+
+      <div class="grid-2e">
+        ${card('Engagements by region', 'Client engagements in period', 'region', hbars(regionCounts, 'Region', listBase()),
+          dataTable(['Region', 'Engagements'], regionCounts.map(([k, n]) => [k, n])))}
+        ${card('Top use cases', 'Most frequent in period', 'use', hbars(useCounts, '_q', listBase()),
+          dataTable(['Use case', 'Engagements'], useCounts.map(([k, n]) => [k, n])))}
+      </div>
+
+      <div class="section-title">Presales</div>
+      <div class="grid-4">
+        ${tile('Open requests', preOpen.length, null, true, null, `${R.length} in scope overall`, { view: 'presales', f: Object.assign({ _active: 1 }, listBase()) })}
+        ${tile('Open RFPs / tenders', preRfp.length, null, true, null, 'awaiting submission or decision', { view: 'presales', f: Object.assign({ _active: 1, Kind: 'RFP/Tender' }, listBase()) })}
+        ${tile('Due in 14 days', due14.length, null, true, null, due14.length ? 'next: ' + due14.map(r => r['Due Date']).sort()[0] : 'nothing due soon', { view: 'presales', f: Object.assign({ _active: 1 }, listBase()) })}
+        ${tile('Overdue', m.overdueR.length, null, false, null, 'due date passed, still open', { view: 'presales', f: Object.assign({ _overdue: 1 }, listBase()), bad: m.overdueR.length > 0 })}
+      </div>
+      <div class="grid-2">
+        ${card('Upcoming deadlines', 'Open presales requests by due date', 'upcoming', upcomingList(upcoming), null)}
+        ${card('Presales pipeline', 'All presales requests in scope', 'premix', segbar(preMix, 'presales', listBase()),
+          dataTable(['Group', 'Requests', 'Share'], preMix.map(x => [x.name, x.n, pct(x.n, sum(preMix))])))}
+      </div>`;
+
+    bindDashboard();
+    drawCharts();
+  }
+
+  function bindDashboard() {
+    const v = $('#view');
+    $$('[data-period]', v).forEach(b => b.onclick = () => { S.dash.period = b.dataset.period; renderDashboard(); });
+    $('#d-owner').onchange = e => { S.dash.owner = e.target.value; renderDashboard(); };
+    $('#d-region').onchange = e => { S.dash.region = e.target.value; renderDashboard(); };
+    if ($('#d-reset')) $('#d-reset').onclick = () => { S.dash = { period: '12m', owner: '', region: '' }; renderDashboard(); };
+    $('#new-poc').onclick = () => openDrawer('pocs', null);
+    $$('[data-go]', v).forEach(el => {
+      const fire = () => go(el.dataset.go, JSON.parse(el.dataset.f));
+      el.addEventListener('click', fire);
+      el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fire(); } });
+    });
+    $$('[data-open]', v).forEach(el => {
+      const fire = () => { const [k, id] = el.dataset.open.split('|'); openDrawer(k, S[k].find(r => r.ID === id)); };
+      el.addEventListener('click', fire);
+      el.addEventListener('keydown', e => { if (e.key === 'Enter') fire(); });
+    });
+    $$('.toggle-table', v).forEach(b => b.onclick = () => {
+      const c = b.closest('.card');
+      const showTable = c.querySelector('.table-view').classList.contains('hidden');
+      c.querySelector('.table-view').classList.toggle('hidden', !showTable);
+      c.querySelector('.chart-view').classList.toggle('hidden', showTable);
+      b.innerHTML = showTable ? icon('chart') + 'Chart' : icon('table') + 'Table';
+      b.setAttribute('aria-pressed', showTable);
+      if (!showTable) drawCharts();
+    });
+    $$('.segbar > div, .meter[data-tip], .hbar', v).forEach(el => {
+      el.addEventListener('mouseenter', e => showTip(e, el.dataset.tipTitle, JSON.parse(el.dataset.tipRows || '[]')));
+      el.addEventListener('mousemove', moveTip);
+      el.addEventListener('mouseleave', hideTip);
+    });
+  }
+
+  // ---- building blocks
+  function card(title, sub, id, body, table) {
+    return `<section class="card" aria-labelledby="t-${id}">
+      <div class="card-head"><div><h3 id="t-${id}">${esc(title)}</h3><p class="sub">${esc(sub)}</p></div>
+      ${table ? `<button class="toggle-table" aria-pressed="false">${icon('table')}Table</button>` : ''}</div>
+      <div class="card-body"><div class="chart-view">${body}</div>${table ? `<div class="table-view hidden">${table}</div>` : ''}</div>
+    </section>`;
+  }
+
+  function ringSvg(score, cls) {
+    const r = 80, c = 2 * Math.PI * r;
+    const v = score == null ? 0 : Math.max(0, Math.min(100, score));
+    const color = cls === 'na' ? 'var(--ink-3)' : `var(--${cls})`;
+    return `<div class="ring">
+      <svg viewBox="0 0 188 188" aria-hidden="true">
+        <circle cx="94" cy="94" r="${r}" fill="none" stroke-width="14" style="stroke:color-mix(in srgb, ${color} 16%, var(--surface))"/>
+        <circle cx="94" cy="94" r="${r}" fill="none" stroke-width="14" stroke-linecap="round" style="stroke:${color}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${(c * (1 - v / 100)).toFixed(1)}"/>
+      </svg>
+      <div class="val"><div class="score">${score == null ? '–' : Math.round(score)}</div><div class="of">out of 100</div></div>
+    </div>`;
+  }
+
+  function meterHtml(key, name, help, foot, score) {
+    const b = band(score);
+    const color = b.cls === 'na' ? 'var(--ink-3)' : `var(--${b.cls})`;
+    const go = { delivery: ['pocs', { _overdue: 1 }], data: ['missing', {}], outcomes: ['pocs', { _noOutcome: 1 }], conversion: ['pocs', { _decided: 1 }] }[key];
+    return `<div class="meter" role="button" tabindex="0" data-go="${go[0]}" data-f='${escAttr(JSON.stringify(go[1]))}' style="cursor:pointer" title="${esc(help)}">
+      <div class="meter-top"><span><span class="meter-name">${esc(name)}</span><div class="meter-help">${esc(help)}</div></span><span class="meter-val">${score == null ? '–' : Math.round(score)}<small>${score == null ? '' : ' / 100'}</small></span></div>
+      <div class="meter-bar" style="background:color-mix(in srgb, ${color} 16%, var(--surface))"><span style="width:${score == null ? 0 : Math.max(2, score)}%;background:${color}"></span></div>
+      <div class="meter-foot"><span>${esc(foot)}</span><span class="state ${b.cls}">${icon(b.icon)}${b.label}</span></div>
+    </div>`;
+  }
+
+  function tile(label, value, prevVal, upGood, spark, foot, opt) {
+    let delta = '';
+    const prevLabel = PREV_LABEL[S.dash.period];
+    if (prevVal && typeof prevVal === 'object' && prevLabel) {
+      const d = Math.round(prevVal.pts);
+      delta = deltaHtml(d, upGood, `${d > 0 ? '+' : ''}${d} pts`, prevLabel);
+    } else if (typeof prevVal === 'number' && prevVal > 0 && prevLabel && typeof value === 'number') {
+      // no baseline (prev = 0) -> no delta: "+100%" from nothing says nothing
+      const d = value - prevVal;
+      delta = deltaHtml(d, upGood, `${d > 0 ? '+' : ''}${Math.round(100 * d / prevVal)}%`, `${prevLabel}: ${prevVal}`);
+    }
+    return `<div class="card tile ${opt.bad ? 'is-bad' : ''}" role="button" tabindex="0" data-go="${opt.view || 'pocs'}" data-f='${escAttr(JSON.stringify(opt.f || {}))}'>
+      <div class="label">${esc(label)}</div>
+      <div class="row"><div class="value" ${opt.bad ? 'style="color:var(--critical-ink)"' : ''}>${typeof value === 'number' ? value.toLocaleString() : value}</div>${spark ? sparkSvg(spark) : ''}</div>
+      <div class="foot">${delta}${delta ? ' ' : ''}${esc(foot)}</div>
+    </div>`;
+  }
+  function deltaHtml(d, upGood, txt, title) {
+    const cls = d === 0 ? 'flat' : (d > 0) === upGood ? (d > 0 ? 'up-good' : 'down-good') : (d > 0 ? 'up-bad' : 'down-bad');
+    return `<span class="delta ${cls}" title="${esc(title)}">${d === 0 ? '' : icon(d > 0 ? 'up' : 'down')}${esc(txt)}</span>`;
+  }
+
+  function sparkSvg(values) {
+    const W = 84, H = 30, max = Math.max(1, ...values);
+    const pts = values.map((v, i) => [2 + i * (W - 6) / (values.length - 1), H - 4 - (v / max) * (H - 8)]);
+    const last = pts[pts.length - 1];
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true">
+      <polyline points="${pts.map(p => p.map(n => n.toFixed(1)).join(',')).join(' ')}" fill="none" style="stroke:var(--axis)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="4" style="fill:var(--s1);stroke:var(--surface)" stroke-width="2"/>
+    </svg>`;
+  }
+
+  function segbar(parts, view, base) {
+    const total = sum(parts);
+    if (!total) return '<div class="empty">No records in this scope</div>';
+    const blocks = parts.map(p => {
+      const share = 100 * p.n / total;
+      const label = share >= 9 ? Math.round(share) + '%' : '';
+      const dark = p.color === 'var(--s-none)';
+      return `<div class="${dark ? 'dark-text' : ''}" style="flex:${p.n} 1 0;background:${p.color}" data-go="${view}" data-f='${escAttr(JSON.stringify(Object.assign({}, base, p.filt)))}' role="button" tabindex="0"
+        aria-label="${esc(p.name)}: ${p.n} (${Math.round(share)}%)" data-tip-title="${esc(p.name)}" data-tip-rows='${escAttr(JSON.stringify([{ c: p.color, l: 'Records', v: p.n }, { l: 'Share', v: Math.round(share) + '%' }]))}'>${label}</div>`;
+    }).join('');
+    const list = parts.map(p => `<button data-go="${view}" data-f='${escAttr(JSON.stringify(Object.assign({}, base, p.filt)))}'><i style="background:${p.color}"></i><span>${esc(p.name)}</span><span class="n">${p.n}</span><span class="p">${Math.round(100 * p.n / total)}%</span></button>`).join('');
+    return `<div class="segbar" role="img" aria-label="${esc(parts.map(p => `${p.name} ${p.n}`).join(', '))}">${blocks}</div><div class="seglist">${list}</div>`;
+  }
+
+  function hbars(entries, field, base) {
+    if (!entries.length) return '<div class="empty">No data in this scope</div>';
+    const top = entries.filter(e => e[0] !== '(not set)').slice(0, 7);
+    const none = entries.find(e => e[0] === '(not set)');
+    const rows = none ? top.concat([none]) : top;
+    const max = Math.max(1, ...rows.map(e => e[1]));
+    return `<div class="hbars">${rows.map(([k, n]) => {
+      const f = Object.assign({}, base);
+      if (field === '_q') f._q = k; else f[field] = k === '(not set)' ? '_blank' : k;
+      return `<div class="hbar" role="button" tabindex="0" data-go="pocs" data-f='${escAttr(JSON.stringify(f))}' data-tip-title="${esc(k)}" data-tip-rows='${escAttr(JSON.stringify([{ c: k === '(not set)' ? 'var(--s-none)' : 'var(--s1)', l: 'Engagements', v: n }]))}'>
+        <span class="name">${esc(k)}</span><span class="track"><span class="fill ${k === '(not set)' ? 'none' : ''}" style="width:${(100 * n / max).toFixed(1)}%"></span></span><span class="n">${n}</span></div>`;
+    }).join('')}</div>`;
+  }
+
+  function teamTable(team) {
+    if (!team.length) return '<div class="empty">No records in this scope</div>';
+    return `<div style="overflow-x:auto"><table class="team">
+      <thead><tr><th>Owner</th><th>Active</th><th>Overdue</th><th>Gaps</th><th>Delivered</th><th>Win rate</th><th>Health</th></tr></thead>
+      <tbody>${team.map(t => {
+        const b = band(t.m.score);
+        const od = t.m.overdueP.length + t.m.overdueR.length;
+        return `<tr tabindex="0" data-go="pocs" data-f='${escAttr(JSON.stringify({ Owner: t.o === '_none' ? '_blank' : t.o }))}'>
+          <td><span class="who">${t.o === '_none' ? '<span class="avatar none">?</span>' : `<span class="avatar">${esc(initials(t.name))}</span>`}${esc(t.name)}</span></td>
+          <td>${t.m.activeP.length + t.m.activeR.length}</td>
+          <td class="${od ? 'warnv' : 'zero'}">${od}</td>
+          <td class="${t.gapsN ? '' : 'zero'}">${t.gapsN}</td>
+          <td>${t.m.delivered.length}</td>
+          <td>${t.m.winRate == null ? '<span class="zero">–</span>' : Math.round(t.m.winRate) + '%'}</td>
+          <td><span class="state ${b.cls}" title="${b.label}">${icon(b.icon)}${t.m.score == null ? '–' : Math.round(t.m.score)}</span></td>
+        </tr>`;
+      }).join('')}</tbody></table></div>`;
+  }
+
+  function attnList(items) {
+    if (!items.length) return `<div class="empty">${icon('good')}<div>All clear: nothing overdue or unowned.</div></div>`;
+    return `<ul class="attn">${items.map(a => `<li tabindex="0" data-open="${a.key}|${esc(a.r.ID)}">
+      <span class="sev-ico ${a.sev}" aria-label="${a.sev}">${icon(a.sev === 'warning' ? 'warning' : a.sev === 'critical' ? 'critical' : 'clock')}</span>
+      <span style="min-width:0"><div class="t">${esc(a.r.Account || a.r.Title || a.r.ID)}${a.r.Activity ? ` <span class="muted" style="font-weight:400">· ${esc(a.r.Activity)}</span>` : ''}</div><div class="m">${esc(a.why)} · ${esc(a.r.ID)}</div></span>
+      <span class="when">${a.r.Owner ? `<span class="who-cell"><span class="avatar">${esc(initials(a.r.Owner))}</span>${esc(a.r.Owner)}</span>` : '<span class="muted">Unassigned</span>'}</span>
+    </li>`).join('')}</ul>`;
+  }
+
+  function upcomingList(items) {
+    if (!items.length) return `<div class="empty">${icon('good')}<div>No open requests with a due date.</div></div>`;
+    return `<ul class="attn">${items.map(r => {
+      const d = daysBetween(TODAY, r['Due Date']);
+      const sev = d < 0 ? 'critical' : d <= 7 ? 'warning' : 'good';
+      const when = d < 0 ? `${-d}d overdue` : d === 0 ? 'Today' : `in ${d}d`;
+      return `<li tabindex="0" data-open="presales|${esc(r.ID)}">
+        <span class="sev-ico ${sev}">${icon(d < 0 ? 'critical' : 'clock')}</span>
+        <span style="min-width:0"><div class="t">${esc(r.Title)}</div><div class="m">${esc([r.Kind, r.Account !== 'Internal' && r.Account, r.Owner || 'Unassigned'].filter(Boolean).join(' · '))}</div></span>
+        <span class="when"><b>${esc(when)}</b><div class="m">${esc(r['Due Date'])}</div></span>
+      </li>`;
+    }).join('')}</ul>`;
+  }
+
+  function dataTable(head, rows) {
+    return `<div style="overflow-x:auto"><table class="data-table"><thead><tr>${head.map((h, i) => `<th class="${i ? 'n' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td class="${i ? 'n' : ''}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  }
+
+  // ---- stacked column chart (SVG sized to its container)
+  function drawCharts() {
+    const el = $('#ch-columns');
+    if (!el || !CHARTS.columns || el.closest('.hidden')) return;
+    const { data, series } = CHARTS.columns;
+    const W = el.clientWidth, H = el.clientHeight;
+    const m = { l: 30, r: 6, t: 20, b: 26 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b;
+    const totals = data.map(d => series.reduce((a, [s]) => a + d.values[s], 0));
+    const { top, step } = niceScale(Math.max(...totals));
+    const y = v => m.t + ih - (v / top) * ih;
+    const bandW = iw / data.length;
+    const bw = Math.min(24, bandW * 0.56);
+    const peak = totals.indexOf(Math.max(...totals));
+    let svg = `<svg width="${W}" height="${H}" role="img" aria-label="Delivered per month, last 12 months. Total ${sum(totals.map(n => ({ n })))}.">`;
+    for (let v = 0; v <= top; v += step) {
+      svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" style="stroke:${v === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1" shape-rendering="crispEdges"/>`;
+      svg += `<text x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+    }
+    data.forEach((d, i) => {
+      svg += `<rect class="band" data-i="${i}" x="${m.l + i * bandW}" y="${m.t}" width="${bandW}" height="${ih}" rx="6"/>`;
+    });
+    data.forEach((d, i) => {
+      const x = m.l + i * bandW + (bandW - bw) / 2;
+      let cursor = y(0);
+      const drawn = series.filter(([s]) => d.values[s] > 0);
+      drawn.forEach(([s, color], j) => {
+        const h = (d.values[s] / top) * ih;
+        const gap = j > 0 ? 2 : 0;
+        const segTop = cursor - h;
+        const segH = Math.max(0, h - gap);
+        const isTop = j === drawn.length - 1;
+        svg += `<path d="${colPath(x, segTop, bw, segH, isTop ? 4 : 0)}" style="fill:${color}" pointer-events="none"/>`;
+        cursor = segTop;
+      });
+      if (totals[i] && (i === peak || i === data.length - 1)) svg += `<text class="cap" x="${x + bw / 2}" y="${y(totals[i]) - 6}" text-anchor="middle" pointer-events="none">${totals[i]}</text>`;
+      if (bandW >= 30 || i % 2 === (data.length - 1) % 2) svg += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" pointer-events="none">${esc(d.short)}</text>`;
+    });
+    svg += '</svg>';
+    el.innerHTML = svg;
+    $$('.band', el).forEach(b => {
+      const d = data[Number(b.dataset.i)];
+      const rows = series.map(([s, c]) => ({ c, l: s, v: d.values[s] })).reverse();
+      rows.push({ l: 'Total', v: totals[Number(b.dataset.i)], total: true });
+      b.addEventListener('mouseenter', e => showTip(e, d.long, rows));
+      b.addEventListener('mousemove', moveTip);
+      b.addEventListener('mouseleave', hideTip);
+    });
+  }
+  function colPath(x, y, w, h, r) {
+    if (h <= 0) return '';
+    r = Math.min(r, w / 2, h);
+    return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+  }
+  function niceScale(max) {
+    if (!max) return { top: 4, step: 1 };
+    const raw = max / 4;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 5, 10].map(k => k * mag).find(s => s >= raw);
+    const s = Math.max(1, step);
+    return { top: Math.ceil(max / s) * s, step: s };
+  }
+
+  // ---- tooltip (labels are data: built with textContent)
+  function showTip(e, title, rows) {
+    const t = $('#tip');
+    t.textContent = '';
+    if (title) { const h = document.createElement('div'); h.className = 'tt'; h.textContent = title; t.appendChild(h); }
+    rows.forEach(r => {
+      const row = document.createElement('div');
+      row.className = 'tr' + (r.total ? ' total' : '');
+      const key = document.createElement('i'); if (r.c) key.style.background = r.c;
+      const l = document.createElement('span'); l.textContent = r.l;
+      const v = document.createElement('b'); v.textContent = r.v;
+      row.append(key, l, v);
+      t.appendChild(row);
+    });
+    t.classList.add('show');
+    moveTip(e);
+  }
+  function moveTip(e) {
+    const t = $('#tip');
+    const x = Math.min(e.clientX + 14, window.innerWidth - t.offsetWidth - 8);
+    const y = e.clientY + 14 + t.offsetHeight > window.innerHeight ? e.clientY - t.offsetHeight - 10 : e.clientY + 14;
+    t.style.left = x + 'px'; t.style.top = y + 'px';
+  }
+  function hideTip() { $('#tip').classList.remove('show'); }
+
+  // ============================================================ LISTS
+  function applyFilters(key) {
+    const f = S.f[key];
+    const q = (f._q || '').toLowerCase();
+    const rows = S[key].filter(r => {
+      for (const k of FILTERS[key]) {
+        if (!f[k]) continue;
+        if (f[k] === '_blank' ? r[k] : r[k] !== f[k]) return false;
+      }
+      if (f._mine && r.Owner !== S.me.name) return false;
+      if (f._missing && !gaps(r, key).length) return false;
+      if (f._active && !ACTIVE.includes(r.Status)) return false;
+      if (f._delivered && !DELIVERED.includes(r.Status)) return false;
+      if (f._decided && !DECIDED.includes(r.Outcome)) return false;
+      if (f._overdue && !isOverdue(r, key)) return false;
+      if (f._noOutcome && !(FINISHED.includes(r.Status) && ['PoC', 'Demo'].includes(r.Type) && !RECORDED.includes(r.Outcome))) return false;
+      if (q && !Object.values(r).join(' ').toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const [col, dir] = S.sort[key];
+    rows.sort((a, b) => String(a[col] || '￿').localeCompare(String(b[col] || '￿'), undefined, { numeric: true }) * dir);
+    return rows;
+  }
+
+  const QUICK = { _active: 'Live only', _delivered: 'Delivered', _decided: 'Won or lost', _overdue: 'Overdue', _noOutcome: 'Missing outcome' };
+
+  const COLS = {
+    pocs: [
+      ['ID', 'ID', r => `<span class="id">${esc(r.ID)}</span>`],
+      ['Account', 'Account', r => `<div class="acc">${esc(r.Account) || '<span class="unassigned">No account</span>'}${r.Activity ? `<small>${esc(r.Activity)}</small>` : ''}</div>`],
+      ['Type', 'Type', r => esc(r.Type) || '<span class="unassigned">—</span>'],
+      ['Use Case', 'Use case', r => esc(r['Use Case'])],
+      ['Region', 'Region', r => esc(r.Region) || '<span class="unassigned">—</span>'],
+      ['Owner', 'Owner', r => ownerCell(r.Owner)],
+      ['Status', 'Status', r => r.Status ? `<span class="pill ${statusClass(r.Status)}">${esc(r.Status)}</span>` : '<span class="unassigned">—</span>'],
+      ['Priority', 'Priority', r => `<span class="prio ${esc(r.Priority)}">${esc(r.Priority) || '—'}</span>`],
+      ['Actual Date', 'Delivered', r => `<span class="date">${esc(r['Actual Date'])}</span>`],
+      ['Outcome', 'Outcome', r => r.Outcome ? `<span class="pill ${r.Outcome === 'Won' ? 'good' : r.Outcome === 'Lost' ? 'critical' : 'neutral'}">${esc(r.Outcome)}</span>` : ''],
+      ['Notes', 'Notes', r => `<div class="notes" title="${esc(r.Notes)}">${esc(r.Notes)}</div>`],
+    ],
+    presales: [
+      ['ID', 'ID', r => `<span class="id">${esc(r.ID)}</span>`],
+      ['Title', 'Request', r => `<div class="acc" style="max-width:360px;white-space:normal">${esc(r.Title)}<small>${esc(r.Account || '')}</small></div>`],
+      ['Kind', 'Kind', r => esc(r.Kind)],
+      ['Owner', 'Owner', r => ownerCell(r.Owner)],
+      ['Status', 'Status', r => r.Status ? `<span class="pill ${statusClass(r.Status)}">${esc(r.Status)}</span>` : '<span class="unassigned">—</span>'],
+      ['Priority', 'Priority', r => `<span class="prio ${esc(r.Priority)}">${esc(r.Priority) || '—'}</span>`],
+      ['Due Date', 'Due', r => `<span class="date" ${isOverdue(r, 'presales') ? 'style="color:var(--critical-ink);font-weight:600"' : ''}>${esc(r['Due Date'])}</span>`],
+      ['Outcome', 'Outcome', r => esc(r.Outcome)],
+      ['Notes', 'Notes', r => `<div class="notes" title="${esc(r.Notes)}">${esc(r.Notes)}</div>`],
+    ],
+  };
+
+  function ownerCell(o) {
+    return o ? `<span class="who-cell"><span class="avatar">${esc(initials(o))}</span>${esc(o)}</span>` : '<span class="unassigned">Unassigned</span>';
+  }
+
+  function renderList(key) {
+    const f = S.f[key];
+    const rows = applyFilters(key);
+    const [sc, sd] = S.sort[key];
+    const active = Object.keys(f).filter(k => f[k]);
+    const v = $('#view');
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1>${NAMES[key]}</h1><p class="sub">${key === 'pocs' ? 'Every demo, PoC and discussion with a client.' : 'Presales requests, RFPs, tenders and internal presales work.'}</p></div>
+        <div class="actions">
+          <button class="btn" id="export">${icon('download')}Export</button>
+          <button class="btn primary" id="new">${icon('plus')}New ${key === 'pocs' ? 'PoC / Demo' : 'request'}</button>
+        </div>
+      </div>
+      <div class="filters">
+        <div class="search-wrap">${icon('search')}<input type="search" class="search" id="q" placeholder="Search account, notes, anything…" value="${esc(f._q || '')}" aria-label="Search"></div>
+        ${FILTERS[key].map(k => {
+          const opts = S.lists[LIST_FOR[k] || k] || [];
+          return `<select class="select ${f[k] ? 'on' : ''}" data-f="${k}" aria-label="${k}"><option value="">${k === 'Kind' ? 'Any kind' : 'Any ' + k.toLowerCase()}</option>${opts.map(o => `<option ${f[k] === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="_blank" ${f[k] === '_blank' ? 'selected' : ''}>${k}: not set</option></select>`;
+        }).join('')}
+        <label class="check"><input type="checkbox" id="mine" ${f._mine ? 'checked' : ''}> Only mine</label>
+        <label class="check"><input type="checkbox" id="miss" ${f._missing ? 'checked' : ''}> Has gaps</label>
+        ${Object.keys(QUICK).filter(k => f[k]).map(k => `<span class="pill active" style="padding-right:4px">${QUICK[k]}<button class="icon-btn" style="width:20px;height:20px" data-unquick="${k}" aria-label="Remove ${QUICK[k]} filter">${icon('x')}</button></span>`).join('')}
+        ${active.length ? '<button class="link-btn" id="clear">Clear all</button>' : ''}
+      </div>
+      <section class="card table-card">
+        <div class="table-scroll">
+          <table class="list">
+            <thead><tr><th aria-label="Data gaps" style="width:1%"></th>${COLS[key].map(([k, label]) => `<th data-sort="${esc(k)}" aria-sort="${k === sc ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(label)}${k === sc ? `<span class="arrow">${sd > 0 ? '↑' : '↓'}</span>` : ''}</th>`).join('')}</tr></thead>
+            <tbody>${rows.map(r => {
+              const g = problems(r, key);
+              return `<tr tabindex="0" data-id="${esc(r.ID)}"><td>${g.length ? `<span class="gap-flag" title="${esc(g.join('\n'))}">${icon('warning')}${g.length}</span>` : ''}</td>${COLS[key].map(c => `<td>${c[2](r)}</td>`).join('')}</tr>`;
+            }).join('')}</tbody>
+          </table>
+          ${rows.length ? '' : `<div class="empty">${icon('search')}<div>No records match these filters.</div></div>`}
+        </div>
+        <div class="table-foot"><span>Showing ${rows.length} of ${S[key].length}</span><span>Click a row to open it · ${icon('warning').replace('class="ico"', 'class="ico" style="width:12px;height:12px;vertical-align:-2px;color:var(--warning-ink)"')} = has gaps or is overdue</span></div>
+      </section>`;
+
+    const q = $('#q');
+    q.addEventListener('input', debounce(() => { f._q = q.value; renderList(key); const n = $('#q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250));
+    $$('select[data-f]', v).forEach(s => s.onchange = () => { f[s.dataset.f] = s.value; renderList(key); });
+    $('#mine').onchange = e => { f._mine = e.target.checked; renderList(key); };
+    $('#miss').onchange = e => { f._missing = e.target.checked; renderList(key); };
+    $$('[data-unquick]', v).forEach(b => b.onclick = () => { delete f[b.dataset.unquick]; renderList(key); });
+    if ($('#clear')) $('#clear').onclick = () => { S.f[key] = {}; renderList(key); };
+    $('#new').onclick = () => openDrawer(key, null);
+    $('#export').onclick = () => exportCsv(key, rows);
+    $$('th[data-sort]', v).forEach(th => th.onclick = () => {
+      const c = th.dataset.sort;
+      S.sort[key] = [c, S.sort[key][0] === c ? -S.sort[key][1] : 1];
+      renderList(key);
+    });
+    $$('tbody tr', v).forEach(tr => {
+      const open = () => openDrawer(key, S[key].find(r => r.ID === tr.dataset.id));
+      tr.onclick = open;
+      tr.onkeydown = e => { if (e.key === 'Enter') open(); };
+    });
+  }
+
+  // ============================================================ MISSING INFO
+  function renderMissing() {
+    const f = S.f.missing;
+    let all = [];
+    ['pocs', 'presales'].forEach(key => S[key].forEach(r => {
+      const p = problems(r, key);
+      if (!p.length) return;
+      const sev = p.map(sevOf).sort((a, b) => SEV_ORDER[a] - SEV_ORDER[b])[0];
+      all.push({ key, r, p, sev });
+    }));
+    const byOwner = o => all.filter(x => o === '_none' ? !x.r.Owner : x.r.Owner === o);
+    const cards = [['', 'Everyone', all]].concat((S.lists.Owner || []).map(o => [o, o, byOwner(o)])).concat([['_none', 'Unassigned', byOwner('_none')]]);
+
+    let rows = all;
+    if (f.Owner) rows = byOwner(f.Owner === '_blank' ? '_none' : f.Owner);
+    if (f._mine) rows = rows.filter(x => x.r.Owner === S.me.name);
+    if (f.sev) rows = rows.filter(x => x.sev === f.sev);
+    if (f.tab) rows = rows.filter(x => x.key === f.tab);
+    rows.sort((a, b) => SEV_ORDER[a.sev] - SEV_ORDER[b.sev] || (a.r.Owner || '~').localeCompare(b.r.Owner || '~') || a.r.ID.localeCompare(b.r.ID));
+    const ownerKey = f.Owner === '_blank' ? '_none' : (f.Owner || '');
+
+    const v = $('#view');
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1>Missing info</h1><p class="sub">Records that cannot be fully reported yet. Pick a person, then open each record and complete it.</p></div>
+      </div>
+      <div class="owner-cards">${cards.map(([k, name, list]) => {
+        const high = list.filter(x => x.sev === 'High').length;
+        return `<button class="owner-card ${ownerKey === k ? 'on' : ''}" data-owner="${esc(k)}">
+          <div class="top">${k === '' ? `<span class="avatar">${icon('clipboard').replace('class="ico"', 'class="ico" style="width:14px;height:14px"')}</span>` : k === '_none' ? '<span class="avatar none">?</span>' : `<span class="avatar">${esc(initials(name))}</span>`}${esc(name)}</div>
+          <div class="big">${list.length}</div>
+          <div class="small">${list.length ? `${high} high importance` : 'All complete'}</div>
+        </button>`;
+      }).join('')}</div>
+      <div class="filters">
+        <div class="seg" role="radiogroup" aria-label="Importance">${[['', 'All'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low']].map(([k, l]) => `<button role="radio" aria-checked="${(f.sev || '') === k}" class="${(f.sev || '') === k ? 'on' : ''}" data-sev="${k}">${l}</button>`).join('')}</div>
+        <div class="seg" role="radiogroup" aria-label="Tab">${[['', 'Both'], ['pocs', 'PoCs & Demos'], ['presales', 'Presales']].map(([k, l]) => `<button role="radio" aria-checked="${(f.tab || '') === k}" class="${(f.tab || '') === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
+        <label class="check"><input type="checkbox" id="m-mine" ${f._mine ? 'checked' : ''}> Only mine</label>
+      </div>
+      <section class="card table-card">
+        <div class="table-scroll"><table class="list">
+          <thead><tr><th>Importance</th><th>ID</th><th>Record</th><th>Owner</th><th>Status</th><th>What to fill or fix</th></tr></thead>
+          <tbody>${rows.map(x => `<tr tabindex="0" data-k="${x.key}" data-id="${esc(x.r.ID)}">
+            <td><span class="sev ${x.sev}">${icon(SEV_ICON[x.sev])}${x.sev}</span></td>
+            <td><span class="id">${esc(x.r.ID)}</span></td>
+            <td><div class="acc">${esc(x.r.Account || x.r.Title || '—')}<small>${NAMES[x.key]}${x.r.Activity ? ' · ' + esc(x.r.Activity) : ''}</small></div></td>
+            <td>${ownerCell(x.r.Owner)}</td>
+            <td>${x.r.Status ? `<span class="pill ${statusClass(x.r.Status)}">${esc(x.r.Status)}</span>` : '<span class="unassigned">—</span>'}</td>
+            <td class="issues">${x.p.map(p => `<span class="issue-chip">${esc(p)}</span>`).join('')}</td>
+          </tr>`).join('')}</tbody>
+        </table>${rows.length ? '' : `<div class="empty">${icon('good')}<div>Nothing missing here. Nice work.</div></div>`}</div>
+        <div class="table-foot"><span>${rows.length} record${rows.length === 1 ? '' : 's'} need attention</span><span>Click a row to complete it</span></div>
+      </section>`;
+
+    $$('[data-owner]', v).forEach(b => b.onclick = () => { f.Owner = b.dataset.owner === '_none' ? '_blank' : b.dataset.owner; renderMissing(); });
+    $$('[data-sev]', v).forEach(b => b.onclick = () => { f.sev = b.dataset.sev; renderMissing(); });
+    $$('[data-tab]', v).forEach(b => b.onclick = () => { f.tab = b.dataset.tab; renderMissing(); });
+    $('#m-mine').onchange = e => { f._mine = e.target.checked; renderMissing(); };
+    $$('tbody tr', v).forEach(tr => {
+      const open = () => openDrawer(tr.dataset.k, S[tr.dataset.k].find(r => r.ID === tr.dataset.id));
+      tr.onclick = open;
+      tr.onkeydown = e => { if (e.key === 'Enter') open(); };
+    });
+  }
+
+  // ============================================================ RECORD DRAWER
+  let editing = null;
+  let lastFocus = null;
+
+  function accounts() {
+    const set = new Set();
+    S.pocs.concat(S.presales).forEach(r => r.Account && set.add(r.Account));
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }
+  const norm = s => String(s || '').toLowerCase().replace(/[\W_]+/g, '');
+
+  function openDrawer(key, rec) {
+    lastFocus = document.activeElement;
+    editing = { key, orig: rec || {} };
+    const isNew = !rec;
+    const r = rec ? Object.assign({}, rec) : {
+      Owner: (S.lists.Owner || []).includes(S.me.name) ? S.me.name : '',
+      Status: key === 'pocs' ? 'Not Started' : 'Ongoing',
+      [key === 'pocs' ? 'Kickoff Date' : 'Start Date']: TODAY,
+    };
+    $('#drawer-kicker').innerHTML = isNew ? esc('New ' + SINGULAR[key].toLowerCase()) : `${esc(rec.ID)} · ${esc(NAMES[key])}${rec.Status ? ` · <span class="pill ${statusClass(rec.Status)}">${esc(rec.Status)}</span>` : ''}`;
+    $('#drawer-title').textContent = isNew ? (key === 'pocs' ? 'New PoC / Demo' : 'New presales request') : (rec.Account || rec.Title || rec.ID) + (rec.Activity ? ' · ' + rec.Activity : '');
+    $('#form-error').textContent = '';
+
+    const p = isNew ? [] : problems(rec, key);
+    $('#gap-note').classList.toggle('hidden', !p.length);
+    $('#gap-note').innerHTML = p.length ? `${icon('warning')}<div><b>This record needs attention:</b> ${esc(p.join(', '))}. Fields to fill are marked in red.</div>` : '';
+
+    const accs = accounts();
+    const groups = [...new Set(FIELDS[key].map(f => f.g))];
+    $('#form-fields').innerHTML = groups.map(g => `<div class="fgroup"><h4>${esc(g)}</h4><div class="fgrid">${FIELDS[key].filter(f => f.g === g && !(isNew && f.ro)).map(f => fieldHtml(f, r)).join('')}</div></div>`).join('') +
+      `<datalist id="acc-list">${accs.map(a => `<option value="${esc(a)}">`).join('')}</datalist>` +
+      `<datalist id="poc-list">${S.pocs.slice().reverse().map(x => `<option value="${esc(x.ID)}">${esc(x.Account + (x.Activity ? ' - ' + x.Activity : ''))}</option>`).join('')}</datalist>`;
+
+    const form = $('#form');
+    form.oninput = form.onchange = e => { if (e.target.closest('.field')) e.target.closest('.field').dataset.touched = '1'; markRequired(key); };
+    const acc = form.querySelector('[name="Account"]');
+    if (acc) acc.addEventListener('change', () => accountHint(acc, accs));
+    if (!isNew) { $$('.field', form).forEach(b => { b.dataset.touched = '1'; }); }
+    markRequired(key);
+    form.onsubmit = e => { e.preventDefault(); submit(); };
+
+    $('#history-tab').classList.toggle('hidden', isNew);
+    drawerTab('details');
+    $('#drawer-scrim').classList.remove('hidden');
+    const d = $('#drawer');
+    d.classList.add('open');
+    d.setAttribute('aria-hidden', 'false');
+    $('.drawer-body', d).scrollTop = 0;
+    setTimeout(() => { const first = form.querySelector('input:not([readonly]), select, textarea'); if (first) first.focus(); }, 60);
+  }
+
+  function drawerTab(which) {
+    $$('.drawer-tabs button').forEach(b => { const on = b.dataset.dtab === which; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+    $('#form').classList.toggle('hidden', which !== 'details');
+    $('#history-body').classList.toggle('hidden', which !== 'history');
+    $('.drawer-foot').classList.toggle('hidden', which !== 'details');
+    if (which === 'history' && editing && editing.orig.ID) loadHistory(editing.orig.ID);
+  }
+
+  async function loadHistory(id) {
+    const box = $('#history-body');
+    box.innerHTML = '<p class="muted">Loading history…</p>';
+    try {
+      const rows = await api('history', { id });
+      box.innerHTML = rows.length ? `<ul class="timeline">${rows.map(x => `<li>
+          <div class="when">${esc(x.when)} · <b>${esc(x.by)}</b></div>
+          <div class="what">${x.field === '(created)' ? 'Created the record' : `<b>${esc(x.field)}</b>: ${x.from ? `<span class="from">${esc(x.from)}</span> → ` : ''}${esc(x.to) || '<i class="muted">cleared</i>'}`}</div>
+        </li>`).join('')}</ul>`
+        : `<div class="empty">${icon('clock')}<div>No changes yet. Every edit made in the app is recorded here.</div></div>`;
+    } catch (e) { box.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; }
+  }
+
+  function fieldHtml(f, r) {
+    const v = r[f.k] == null ? '' : String(r[f.k]);
+    const req = f.req ? '<span class="req" aria-hidden="true">*</span>' : f.reqIf ? '<span class="req cond" aria-hidden="true">*</span>' : '';
+    const id = 'f-' + f.k.replace(/\W/g, '');
+    let input;
+    if (f.list) {
+      const opts = S.lists[f.list] || [];
+      const extra = v && !opts.includes(v) ? `<option selected>${esc(v)}</option>` : '';
+      input = `<select id="${id}" name="${esc(f.k)}" ${f.req ? 'aria-required="true"' : ''}><option value="">Select…</option>${extra}${opts.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    } else if (f.type === 'textarea') {
+      input = `<textarea id="${id}" name="${esc(f.k)}" placeholder="What happened, what is next, who is waiting on whom…">${esc(v)}</textarea>`;
+    } else {
+      const type = f.type === 'date' ? 'date' : f.type === 'email' ? 'email' : 'text';
+      const list = f.type === 'account' ? 'list="acc-list" autocomplete="off"' : f.type === 'poclink' ? 'list="poc-list" autocomplete="off"' : '';
+      input = `<input id="${id}" name="${esc(f.k)}" type="${type}" value="${esc(v)}" ${list} ${f.ro ? 'readonly' : ''} ${f.req ? 'aria-required="true"' : ''} placeholder="${esc(f.ph || (f.type === 'account' ? 'Start typing and pick from the list' : f.type === 'poclink' ? 'e.g. ENG-0123' : ''))}">`;
+    }
+    return `<div class="field ${f.full ? 'full' : ''}" data-k="${esc(f.k)}"><label for="${id}">${esc(f.k === 'Actual Date' ? 'Actual (delivery) date' : f.k)}${req}</label>${input}<span class="hint" aria-live="polite"></span></div>`;
+  }
+
+  function accountHint(input, accs) {
+    const hint = input.parentElement.querySelector('.hint');
+    const val = input.value.trim();
+    hint.innerHTML = '';
+    if (!val || accs.includes(val)) return;
+    const n = norm(val);
+    const match = accs.find(a => norm(a) === n) || accs.find(a => n.length > 2 && norm(a).length > 2 && (norm(a).includes(n) || n.includes(norm(a))));
+    hint.innerHTML = match ? `This looks like <b>${esc(match)}</b>. <button type="button">Use it</button>` : 'New account: please double-check the spelling.';
+    const b = hint.querySelector('button');
+    if (b) b.onclick = () => { input.value = match; hint.innerHTML = ''; markRequired(editing.key); };
+  }
+
+  function formValues() {
+    const out = {};
+    $$('[name]', $('#form')).forEach(el => { out[el.name] = typeof el.value === 'string' ? el.value.trim() : el.value; });
+    return out;
+  }
+
+  function markRequired(key) {
+    const vals = Object.assign({}, editing.orig, formValues());
+    FIELDS[key].forEach(f => {
+      const box = $(`.field[data-k="${f.k}"]`, $('#form'));
+      if (!box) return;
+      const need = f.req || (f.reqIf && f.reqIf(vals));
+      const star = box.querySelector('.req.cond');
+      if (star) star.style.visibility = need ? 'visible' : 'hidden';
+      box.classList.toggle('invalid', box.dataset.touched === '1' && !!need && !vals[f.k]);
+    });
+  }
+
+  async function submit() {
+    const { key, orig } = editing;
+    const vals = formValues();
+    const merged = Object.assign({}, orig, vals);
+    $$('.field', $('#form')).forEach(b => { b.dataset.touched = '1'; });
+    markRequired(key);
+    const missing = FIELDS[key].filter(f => (f.req || (f.reqIf && f.reqIf(merged))) && !merged[f.k]).map(f => f.k);
+    if (missing.length) {
+      $('#form-error').textContent = 'Please fill: ' + missing.join(', ');
+      const first = $('.field.invalid input, .field.invalid select, .field.invalid textarea', $('#form'));
+      if (first) first.focus();
+      return;
+    }
+    if (merged['Contact Email'] && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(merged['Contact Email'])) { $('#form-error').textContent = 'Contact email is not valid'; return; }
+
+    // send only what changed, so two people editing different fields do not overwrite each other
+    const diff = {};
+    Object.keys(vals).forEach(k => { if (k !== 'ID' && String(orig[k] || '') !== vals[k]) diff[k] = vals[k]; });
+    if (orig.ID && !Object.keys(diff).length) { closeDrawer(); return; }
+    if (orig.ID) diff.ID = orig.ID;
+
+    const btn = $('#form-save');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const res = await api('save', { sheet: key, record: diff });
+      const i = S[key].findIndex(r => r.ID === res.record.ID);
+      if (i >= 0) S[key][i] = res.record; else S[key].push(res.record);
+      closeDrawer();
+      toast(orig.ID ? `Saved ${res.record.ID}` : `Created ${res.record.ID}`);
+      render();
+    } catch (e) {
+      $('#form-error').textContent = e.message;
+    } finally { btn.disabled = false; btn.textContent = 'Save'; }
+  }
+
+  function closeDrawer() {
+    const d = $('#drawer');
+    if (!d.classList.contains('open')) return;
+    d.classList.remove('open');
+    d.setAttribute('aria-hidden', 'true');
+    $('#drawer-scrim').classList.add('hidden');
+    editing = null;
+    if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+  }
+
+  // ============================================================ utils
+  function countBy(rows, field) {
+    const m = {};
+    rows.forEach(r => { const k = r[field] || '(not set)'; m[k] = (m[k] || 0) + 1; });
+    return Object.entries(m).sort((a, b) => b[1] - a[1]);
+  }
+  const sum = parts => parts.reduce((a, p) => a + p.n, 0);
+  const pct = (n, t) => t ? Math.round(100 * n / t) + '%' : '–';
+  const initials = n => String(n || '?').split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase();
+
+  function exportCsv(key, rows) {
+    const cols = FIELDS[key].map(f => f.k);
+    const q = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+    const csv = [cols.map(q).join(',')].concat(rows.map(r => cols.map(c => q(r[c])).join(','))).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `${NAMES[key].replace(/\W+/g, '_')}_${TODAY}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast(`Exported ${rows.length} rows`);
+  }
+
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  const escAttr = esc;
+  function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+  function loading(on) { $('#loading').classList.toggle('hidden', !on); }
+  function toast(msg) {
+    const t = $('#toast');
+    t.innerHTML = icon('good') + esc(msg);
+    t.classList.add('show');
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => t.classList.remove('show'), 2400);
+  }
+
+  init();
+})();

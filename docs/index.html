@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CA Tracker</title>
+  <meta name="robots" content="noindex">
+  <meta name="description" content="Customer Advisory health dashboard: PoCs, demos and presales.">
+  <link rel="icon" href="assets/logo.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <script>
+    // apply saved theme before paint (no flash)
+    try { var t = localStorage.getItem('ca_theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+  <script src="config.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- sign-in -->
+  <section id="login" class="login hidden">
+    <div class="login-brand">
+      <img src="assets/logo.jpg" alt="" class="login-logo">
+      <h1>Customer Advisory</h1>
+      <p>One place for every PoC, demo and presales request, and a live view of how the division is doing.</p>
+      <ul class="login-points">
+        <li>Division health at a glance</li>
+        <li>Clean, complete records by design</li>
+        <li>Every change tracked</li>
+      </ul>
+    </div>
+    <div class="login-panel">
+      <div class="login-card">
+        <h2>Sign in</h2>
+        <p class="muted">Use your company Google account.</p>
+        <div id="google-btn"></div>
+        <p id="login-error" class="form-error" role="alert"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- app -->
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#" id="brand-link" aria-label="CA Tracker, go to overview">
+          <img src="assets/logo.jpg" alt="" class="brand-logo"><span>CA Tracker</span>
+        </a>
+        <nav id="tabs" class="tabs" aria-label="Main">
+          <button data-view="dashboard">Overview</button>
+          <button data-view="pocs">PoCs &amp; Demos</button>
+          <button data-view="presales">Presales</button>
+          <button data-view="missing">Missing info<span class="nav-badge" id="n-missing"></span></button>
+        </nav>
+        <div class="top-actions">
+          <button id="theme-btn" class="icon-btn" type="button"><span class="ico" data-icon="sun"></span></button>
+          <span class="avatar" id="me-avatar" title=""></span>
+          <button id="signout" class="icon-btn" title="Sign out" aria-label="Sign out"><span class="ico" data-icon="logout"></span></button>
+        </div>
+      </div>
+    </header>
+    <main id="view" tabindex="-1"></main>
+  </div>
+
+  <div id="loading" class="loading"><img src="assets/logo.jpg" alt="" class="loading-logo"><div class="loading-bar"><span></span></div></div>
+
+  <!-- record form -->
+  <div id="drawer-scrim" class="drawer-scrim hidden"></div>
+  <aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" aria-hidden="true">
+    <header class="drawer-head">
+      <div>
+        <div class="drawer-kicker" id="drawer-kicker"></div>
+        <h2 id="drawer-title"></h2>
+      </div>
+      <button class="icon-btn" id="drawer-close" aria-label="Close"><span class="ico" data-icon="x"></span></button>
+    </header>
+    <div class="drawer-tabs" role="tablist">
+      <button role="tab" data-dtab="details" class="active">Details</button>
+      <button role="tab" data-dtab="history" id="history-tab">History</button>
+    </div>
+    <form id="form" class="drawer-body" novalidate>
+      <div id="gap-note" class="callout warn hidden"></div>
+      <div id="form-fields"></div>
+    </form>
+    <div id="history-body" class="drawer-body hidden"></div>
+    <footer class="drawer-foot">
+      <p id="form-error" class="form-error" role="alert"></p>
+      <button type="button" class="btn" id="form-cancel">Cancel</button>
+      <button type="submit" form="form" class="btn primary" id="form-save">Save</button>
+    </footer>
+  </aside>
+
+  <div id="tip" class="tip" role="tooltip"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="js/app.js"></script>
+</body>
+</html>
