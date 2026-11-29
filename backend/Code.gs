@@ -1,5 +1,5 @@
 /**
- * CA Tracker API - Google Apps Script bound to the CA Tracker Google Sheet.
+ * Customer Advisory Monitoring Unit - connector (Google Apps Script) attached to the Google Sheet.
  * The GitHub Pages app talks to this; the team never needs access to the sheet.
  *
  * Setup: see SETUP.md in the project root
