@@ -973,8 +973,8 @@
     teamError('');
     if (btn) btn.disabled = true;
     try { applyTeam(await api(action, payload)); toast(okMsg); }
-    catch (e) { teamError(e.message); }
-    finally { if (btn) btn.disabled = false; }
+    catch (e) { teamError(e.message); if (TEAM) drawTeam(); } // redraw = undo a dropdown change that failed
+    finally { if (btn && document.contains(btn)) btn.disabled = false; }
   }
 
   function drawTeam() {
@@ -990,11 +990,15 @@
         return `<tr style="cursor:default">
           <td><span class="who-cell"><span class="avatar">${esc(initials(p.name))}</span><b>${esc(p.name)}</b>${me ? ' <span class="muted">(you)</span>' : ''}</span></td>
           <td>${p.email ? esc(p.email) : '<span class="unassigned">No email yet: cannot sign in</span>'}</td>
-          <td><span class="pill ${p.role.toLowerCase() === 'admin' ? 'active' : 'neutral'}">${esc(p.role)}</span></td>
+          <td>${me || lastAdmin
+            ? `<span class="pill ${p.role.toLowerCase() === 'admin' ? 'active' : 'neutral'}" title="${me ? 'You cannot change your own role' : 'The last admin must stay Admin'}">${esc(p.role)}</span>`
+            : `<select class="select role-select" data-role="${esc(p.email || p.name)}" data-name="${esc(p.name)}" aria-label="Role of ${esc(p.name)}">${['Member', 'Admin'].map(r => `<option ${r === p.role ? 'selected' : ''}>${r}</option>`).join('')}</select>`}</td>
           <td style="text-align:right">${why ? `<span class="muted" style="font-size:12px">${why}</span>`
             : `<button class="btn" data-remove="${esc(p.email || p.name)}" data-name="${esc(p.name)}">Remove</button>`}</td>
         </tr>`;
       }).join('')}</tbody></table>`;
+    $$('[data-role]', box).forEach(sel => sel.onchange = () =>
+      teamCall('teamRole', { key: sel.dataset.role, role: sel.value }, `${sel.dataset.name} is now ${sel.value}`, sel));
     $$('[data-remove]', box).forEach(b => b.onclick = () => {
       if (b.dataset.armed) return teamCall('teamRemove', { key: b.dataset.remove }, `Removed ${b.dataset.name}`, b);
       b.dataset.armed = '1';
