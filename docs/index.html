@@ -11,19 +11,19 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=202611291700">
   <script>
     // apply saved theme before paint (no flash)
     try { var t = localStorage.getItem('ca_theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <script src="config.js"></script>
+  <script src="config.js?v=202611291700"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <!-- sign-in -->
   <section id="login" class="login hidden">
     <div class="login-brand">
-      <img src="assets/logo-mark.png" alt="" class="login-mark">
+      <img src="assets/logo-mark.png" alt="" class="login-mark" width="64" height="64">
       <h1>Customer Advisory<br>Monitoring Unit</h1>
       <p>One place for every PoC, demo and presales request, and a live view of how the division is doing.</p>
       <ul class="login-points">
@@ -47,7 +47,7 @@
     <header class="topbar">
       <div class="topbar-inner">
         <a class="brand" href="#" id="brand-link" aria-label="Customer Advisory Monitoring Unit, go to overview">
-          <img src="assets/logo-mark.png" alt="" class="brand-mark">
+          <img src="assets/logo-mark.png" alt="" class="brand-mark" width="30" height="30">
           <span class="brand-name"><span>Customer Advisory</span><span>Monitoring Unit</span></span>
         </a>
         <nav id="tabs" class="tabs" aria-label="Main">
@@ -101,6 +101,6 @@
 
   <div id="tip" class="tip" role="tooltip"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="js/app.js"></script>
+  <script src="js/app.js?v=202611291700"></script>
 </body>
 </html>
