@@ -13,6 +13,7 @@ A web app for the Customer Advisory division to track **PoCs, demos and presales
 | **Overview** | Division health score (0–100), key numbers, charts, overdue items and team health. Switch between **Engagements** and **Presales**. Default period: last 30 days. |
 | **PoCs & Demos** | All client engagements. Search, filter, export to CSV, add and edit. |
 | **Presales** | Presales requests, RFPs/tenders and internal presales work. Same tools as above. |
+| **Daily updates** | Each person posts their plan for today, what they finished, and any blockers. People see their own updates; Admins see the whole team and who hasn't posted today. |
 | **Missing info** | Every record with gaps, grouped by person. Click **Fix** to complete it. |
 | **Team** *(Admins only)* | Add or remove people and change their role. |
 
@@ -46,6 +47,11 @@ Phone / browser  →  GitHub Pages (the app)  →  Apps Script (the connector)  
 - **Admin:** everything, plus the Team page (add or remove people, change roles).
 - **Member:** view, add and edit records.
 - Safety rules: you can't remove yourself or change your own role, and the last Admin can't be removed.
+
+## Daily updates
+
+One update per person per day (editing the same date updates it). Only the author can edit or delete an update.
+Who can read them is one setting at the top of the daily section in `backend/Code.gs`: `DAILY_VISIBILITY = 'admins'` (default: own + Admins see all), `'everyone'`, or `'own'`.
 
 ## History
 

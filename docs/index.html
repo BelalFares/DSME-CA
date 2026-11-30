@@ -11,12 +11,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=202611291822">
+  <link rel="stylesheet" href="css/style.css?v=202611301716">
   <script>
     // apply saved theme before paint (no flash)
     try { var t = localStorage.getItem('ca_theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <script src="config.js?v=202611291822"></script>
+  <script src="config.js?v=202611301716"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -50,11 +50,12 @@
           <span class="brand-name"><span>Customer Advisory</span><span>Monitoring Unit</span></span>
         </a>
         <nav id="tabs" class="tabs" aria-label="Main">
-          <button data-view="dashboard"><span class="ico" data-icon="gauge"></span><span>Overview</span></button>
-          <button data-view="pocs"><span class="ico" data-icon="flask"></span><span>PoCs &amp; Demos</span></button>
-          <button data-view="presales"><span class="ico" data-icon="briefcase"></span><span>Presales</span></button>
-          <button data-view="missing"><span class="ico" data-icon="clipboard"></span><span>Missing info</span><span class="nav-badge" id="n-missing"></span></button>
-          <button data-view="team" id="nav-team" class="hidden"><span class="ico" data-icon="users"></span><span>Team</span></button>
+          <button data-view="dashboard" data-short="Overview"><span class="ico" data-icon="gauge"></span><span>Overview</span></button>
+          <button data-view="pocs" data-short="PoCs"><span class="ico" data-icon="flask"></span><span>PoCs &amp; Demos</span></button>
+          <button data-view="presales" data-short="Presales"><span class="ico" data-icon="briefcase"></span><span>Presales</span></button>
+          <button data-view="daily" data-short="Daily"><span class="ico" data-icon="calendarCheck"></span><span>Daily updates</span><span class="nav-dot hidden" id="n-daily" title="You haven't posted today"></span></button>
+          <button data-view="missing" data-short="Missing"><span class="ico" data-icon="clipboard"></span><span>Missing info</span><span class="nav-badge" id="n-missing"></span></button>
+          <button data-view="team" data-short="Team" id="nav-team" class="hidden"><span class="ico" data-icon="users"></span><span>Team</span></button>
         </nav>
         <div class="top-actions">
           <div id="theme-switch" class="theme-switch" role="radiogroup" aria-label="Colour theme">
@@ -100,6 +101,6 @@
 
   <div id="tip" class="tip" role="tooltip"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="js/app.js?v=202611291822"></script>
+  <script src="js/app.js?v=202611301716"></script>
 </body>
 </html>
