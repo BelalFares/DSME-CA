@@ -51,6 +51,9 @@ function doPost(e) {
       case 'teamAdd':    requireAdmin_(user); result = teamAdd_(user, req.person || {}); break;
       case 'teamRemove': requireAdmin_(user); result = teamRemove_(user, req.key); break;
       case 'teamRole':   requireAdmin_(user); result = teamRole_(user, req.key, req.role); break;
+      case 'dailyList':   result = dailyList_(user, req.days); break;
+      case 'dailySave':   result = dailySave_(user, req.entry || {}); break;
+      case 'dailyDelete': result = dailyDelete_(user, req.id); break;
       default: throw new Error('Unknown action');
     }
     return json_({ ok: true, data: result });
@@ -189,6 +192,118 @@ function logTeam_(user, what, from, to) {
   if (sh) sh.appendRow([new Date(), 'TEAM', user.name, what, from, to]);
 }
 
+// ------------------------------------------------------------------ daily updates
+// Who can read daily updates:
+//   'admins'   = each person sees their own; Admins see everyone's (default)
+//   'everyone' = the whole team sees everyone's updates
+//   'own'      = each person sees only their own (Admins too)
+const DAILY_VISIBILITY = 'admins';
+const DAILY_SHEET = 'Daily Updates';
+const DAILY_HEADERS = ['ID', 'Date', 'Person', 'Email', 'Plan', 'Done', 'Blockers / Notes', 'Updated At'];
+const DAILY_MAX_TEXT = 4000;
+
+function dailySheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName(DAILY_SHEET);
+  if (!sh) { // created automatically the first time; no setup step needed
+    sh = ss.insertSheet(DAILY_SHEET, ss.getNumSheets());
+    sh.appendRow(DAILY_HEADERS);
+    sh.getRange(1, 1, 1, DAILY_HEADERS.length).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function todayStr_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+
+function dailyRows_() {
+  const values = dailySheet_().getDataRange().getValues();
+  return values.slice(1).map(function (r, i) {
+    return { row: i + 2, ID: r[0], Date: out_(r[1]), Person: r[2], Email: String(r[3]).toLowerCase(),
+             Plan: r[4], Done: r[5], Blockers: r[6], Updated: out_(r[7], true) };
+  }).filter(function (e) { return e.ID; });
+}
+
+function canSeeDaily_(user, e) {
+  if (e.Email === user.email) return true;
+  if (DAILY_VISIBILITY === 'everyone') return true;
+  return DAILY_VISIBILITY === 'admins' && isAdmin_(user);
+}
+
+function publicDaily_(e) {
+  return { ID: e.ID, Date: e.Date, Person: e.Person, Email: e.Email, Plan: e.Plan, Done: e.Done, Blockers: e.Blockers, Updated: e.Updated };
+}
+
+function dailyList_(user, days) {
+  days = Math.max(1, Math.min(Number(days) || 30, 366));
+  const today = todayStr_();
+  const cutoff = Utilities.formatDate(new Date(Date.now() - days * 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const rows = dailyRows_();
+  const entries = rows.filter(function (e) { return e.Date >= cutoff && canSeeDaily_(user, e); })
+    .sort(function (a, b) { return a.Date === b.Date ? String(b.Updated).localeCompare(String(a.Updated)) : (a.Date < b.Date ? 1 : -1); })
+    .map(publicDaily_);
+  // people who can see others also get "who has not posted today"
+  let missingToday = [];
+  if (DAILY_VISIBILITY === 'everyone' || (DAILY_VISIBILITY === 'admins' && isAdmin_(user))) {
+    const posted = rows.filter(function (e) { return e.Date === today; }).map(function (e) { return e.Email; });
+    missingToday = teamRows_().filter(function (p) { return p.email && posted.indexOf(p.email) < 0; })
+      .map(function (p) { return p.name; });
+  }
+  return { entries: entries, today: today, visibility: DAILY_VISIBILITY, seesOthers: missingToday.length > 0 || DAILY_VISIBILITY === 'everyone' || (DAILY_VISIBILITY === 'admins' && isAdmin_(user)), missingToday: missingToday };
+}
+
+function dailySave_(user, input) {
+  const date = String(input.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Please pick a date.');
+  const tomorrow = Utilities.formatDate(new Date(Date.now() + 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  if (date > tomorrow) throw new Error('You can only add updates up to tomorrow.');
+  const text = function (v) { return String(v || '').replace(/\r\n/g, '\n').trim().slice(0, DAILY_MAX_TEXT); };
+  const plan = text(input.plan), done = text(input.done), blockers = text(input.blockers);
+  if (!plan && !done && !blockers) throw new Error('Write at least one of: Plan for today, Done, or Blockers / notes.');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = dailySheet_();
+    const rows = dailyRows_();
+    const mine = rows.find(function (e) { return e.Email === user.email && e.Date === date; });
+    const now = new Date();
+    const p = date.split('-');
+    const dateVal = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    let id;
+    if (mine) {
+      id = mine.ID;
+      sh.getRange(mine.row, 3, 1, 6).setValues([[user.name, user.email, plan, done, blockers, now]]);
+      logChanges_(user, id, { Plan: mine.Plan, Done: mine.Done, 'Blockers / Notes': mine.Blockers },
+                  { Plan: plan, Done: done, 'Blockers / Notes': blockers }, ['Plan', 'Done', 'Blockers / Notes'], false);
+    } else {
+      id = nextId_(sh.getDataRange().getValues(), 'DAY-');
+      sh.appendRow([id, dateVal, user.name, user.email, plan, done, blockers, now]);
+      logChanges_(user, id, {}, {}, [], true);
+    }
+    const saved = dailyRows_().find(function (e) { return e.ID === id; });
+    return { entry: publicDaily_(saved) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function dailyDelete_(user, id) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const e = dailyRows_().find(function (x) { return x.ID === id; });
+    if (!e) throw new Error('That update no longer exists.');
+    if (e.Email !== user.email) throw new Error('You can only delete your own updates.');
+    dailySheet_().deleteRow(e.row);
+    const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
+    if (hist) hist.appendRow([new Date(), id, user.name, '(deleted)', e.Date, '']);
+    return { deleted: id };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ------------------------------------------------------------------ read
 function bootstrap_(user) {
   return {
@@ -196,6 +311,7 @@ function bootstrap_(user) {
     lists: lists_(),
     pocs: readAll_('pocs'),
     presales: readAll_('presales'),
+    dailyPostedToday: dailyRows_().some(function (e) { return e.Email === user.email && e.Date === todayStr_(); }),
   };
 }
 

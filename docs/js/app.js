@@ -16,6 +16,7 @@
     gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
     flask: '<path d="M10 2v7.31"/><path d="M14 9.3V2"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/>',
     briefcase: '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>',
+    calendarCheck: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/>',
     clipboard: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
     moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
@@ -196,13 +197,15 @@
     try {
       const d = await api('bootstrap');
       S.me = d.me; S.lists = d.lists; S.pocs = d.pocs; S.presales = d.presales;
+      S.dailyPostedToday = !!d.dailyPostedToday; S.daily = D0();
       $('#me-avatar').textContent = initials(S.me.name);
       $('#me-avatar').title = `${S.me.name} · ${S.me.role || 'Member'}`;
       $('#app').classList.remove('hidden');
       const saved = read('ca_view');
       S.admin = String(S.me.role).toLowerCase() === 'admin';
       $('#nav-team').classList.toggle('hidden', !S.admin);
-      if (saved && ['dashboard', 'pocs', 'presales', 'missing'].concat(S.admin ? ['team'] : []).includes(saved)) S.view = saved;
+      paintDailyDot();
+      if (saved && ['dashboard', 'pocs', 'presales', 'missing', 'daily'].concat(S.admin ? ['team'] : []).includes(saved)) S.view = saved;
       render();
     } catch (e) {
       showLogin(e.message);
@@ -275,6 +278,7 @@
     if (S.view === 'dashboard') renderDashboard();
     else if (S.view === 'missing') renderMissing();
     else if (S.view === 'team') renderTeam();
+    else if (S.view === 'daily') renderDaily();
     else renderList(S.view);
     $('#view').classList.remove('fade-in'); void $('#view').offsetWidth; $('#view').classList.add('fade-in');
   }
@@ -937,6 +941,168 @@
       tr.onclick = open;
       tr.onkeydown = e => { if (e.key === 'Enter') open(); };
     });
+  }
+
+  // ============================================================ DAILY UPDATES
+  // Everyone writes their own update; who can read others is decided by the server (DAILY_VISIBILITY).
+  const D0 = () => ({ entries: null, today: TODAY, seesOthers: false, missingToday: [], days: '30', person: '', q: '',
+                      form: { date: TODAY, plan: '', done: '', blockers: '' }, dirty: false });
+  S.daily = D0();
+
+  const DAILY_FIELDS = [
+    ['plan', 'Plan', 'Plan for today', 'What will you work on today?'],
+    ['done', 'Done', 'Done', 'What did you finish or move forward?'],
+    ['blockers', 'Blockers', 'Blockers / notes', 'Anything blocking you, or worth flagging? (optional)'],
+  ];
+
+  async function loadDaily() {
+    const d = await api('dailyList', { days: S.daily.days });
+    Object.assign(S.daily, { entries: d.entries, today: d.today || TODAY, seesOthers: !!d.seesOthers, missingToday: d.missingToday || [] });
+  }
+
+  const myEntry = date => (S.daily.entries || []).find(e => e.Email === S.me.email && e.Date === date);
+
+  function fillForm(date) {
+    const e = myEntry(date);
+    S.daily.form = { date, plan: e ? e.Plan : '', done: e ? e.Done : '', blockers: e ? e.Blockers : '' };
+    S.daily.dirty = false;
+  }
+
+  function dayLabel(d) {
+    const diff = daysBetween(d, S.daily.today);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    if (diff === -1) return 'Tomorrow';
+    return new Date(d + 'T00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: diff > 300 ? 'numeric' : undefined });
+  }
+
+  async function renderDaily() {
+    const v = $('#view');
+    const st = S.daily;
+    if (!st.entries) {
+      v.innerHTML = `<div class="page-head"><div><h1>Daily updates</h1><p class="sub">Loading…</p></div></div>`;
+      try { await loadDaily(); fillForm(st.form.date); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+      if (S.view !== 'daily') return;
+    }
+    const f = st.form;
+    const existing = myEntry(f.date);
+    const q = st.q.toLowerCase();
+    const people = [...new Set(st.entries.map(e => e.Person))].sort();
+    const shown = st.entries.filter(e => (!st.person || e.Person === st.person) &&
+      (!q || [e.Plan, e.Done, e.Blockers, e.Person].join(' ').toLowerCase().includes(q)));
+    const groups = [];
+    shown.forEach(e => { const g = groups[groups.length - 1]; if (g && g.date === e.Date) g.items.push(e); else groups.push({ date: e.Date, items: [e] }); });
+    const postedToday = !!myEntry(st.today);
+
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1>Daily updates</h1><p class="sub">${st.seesOthers ? 'Post your update, and see the team’s.' : 'Post your update. Only you and the admins can see it.'}</p></div>
+      </div>
+      <div class="daily">
+        <section class="card daily-form" aria-labelledby="df-title">
+          <div class="card-head"><div class="ch-text"><h3 id="df-title">${existing ? 'Edit your update' : 'Your update'}</h3>
+            <p class="sub">${existing ? `Last saved ${esc(existing.Updated || '')}` : f.date === st.today ? (postedToday ? '' : 'You haven’t posted today yet') : 'Nothing posted for this day'}</p></div>
+            <input type="date" id="df-date" class="select date-input" value="${esc(f.date)}" max="${addDays(1, st.today)}" aria-label="Date of the update">
+          </div>
+          <form id="daily-form" class="card-body" novalidate>
+            ${DAILY_FIELDS.map(([k, , label, ph]) => `<div class="field"><label for="df-${k}">${label}</label>
+              <textarea id="df-${k}" name="${k}" rows="${k === 'blockers' ? 2 : 4}" placeholder="${esc(ph)}">${esc(f[k])}</textarea></div>`).join('')}
+            <p class="form-error" id="df-error" role="alert"></p>
+            <div class="daily-actions">
+              ${existing ? `<button type="button" class="btn" id="df-delete">Delete</button>` : ''}
+              <span class="spacer"></span>
+              <button type="submit" class="btn primary" id="df-save">${icon('check')}${existing ? 'Save changes' : 'Post update'}</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="card daily-feed" aria-labelledby="dl-title">
+          <div class="card-head"><div class="ch-text"><h3 id="dl-title">${st.seesOthers ? 'Team updates' : 'My updates'}</h3>
+            <p class="sub">${shown.length} update${shown.length === 1 ? '' : 's'}</p></div>
+            <div class="ch-tools">
+              <div class="seg sm" role="radiogroup" aria-label="Period">${[['7', '7 days'], ['30', '30 days'], ['90', '90 days']].map(([k, l]) => `<button role="radio" aria-checked="${st.days === k}" class="${st.days === k ? 'on' : ''}" data-ddays="${k}">${l}</button>`).join('')}</div>
+              ${st.seesOthers ? `<select class="select ${st.person ? 'on' : ''}" id="dl-person" aria-label="Person"><option value="">Everyone</option>${people.map(p => `<option ${st.person === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>` : ''}
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="search-wrap daily-search">${icon('search')}<input type="search" class="search" id="dl-q" placeholder="Search updates…" value="${esc(st.q)}" aria-label="Search updates"></div>
+            ${st.seesOthers ? (st.missingToday.length
+              ? `<div class="callout warn missing-today">${icon('clock')}<div><b>Not posted today:</b> ${st.missingToday.map(n => `<span class="who-cell"><span class="avatar">${esc(initials(n))}</span>${esc(n)}</span>`).join(' ')}</div></div>`
+              : `<div class="callout ok-today">${icon('good')}<div>Everyone has posted today.</div></div>`) : ''}
+            ${groups.length ? groups.map(g => `
+              <div class="day-group">
+                <div class="day-head">${esc(dayLabel(g.date))}<span>${esc(g.date)}</span></div>
+                ${g.items.map(e => {
+                  const mine = e.Email === S.me.email;
+                  return `<article class="update ${mine ? 'mine' : ''}">
+                    <header><span class="who-cell"><span class="avatar">${esc(initials(e.Person))}</span><b>${esc(e.Person)}</b>${mine ? ' <span class="muted">(you)</span>' : ''}</span>
+                      <span class="when">${esc((e.Updated || '').slice(11))}</span>
+                      ${mine ? `<button class="btn sm edit-btn" data-dedit="${esc(e.Date)}" aria-label="Edit your update for ${esc(e.Date)}">${icon('pencil')}Edit</button>` : ''}</header>
+                    ${DAILY_FIELDS.map(([k, key, label]) => e[key] ? `<div class="u-block u-${k}"><div class="u-label">${label}</div><div class="u-text">${esc(e[key])}</div></div>` : '').join('')}
+                  </article>`;
+                }).join('')}
+              </div>`).join('')
+              : `<div class="empty">${icon('clipboard')}<div>${st.q || st.person ? 'No updates match.' : 'No updates in this period yet.'}</div></div>`}
+          </div>
+        </section>
+      </div>`;
+
+    // form
+    const form = $('#daily-form');
+    form.oninput = e => { if (e.target.name) { f[e.target.name] = e.target.value; st.dirty = true; } };
+    $('#df-date').onchange = e => {
+      if (st.dirty && !confirmDiscard()) { e.target.value = f.date; return; }
+      fillForm(e.target.value || st.today); renderDaily();
+    };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const err = $('#df-error');
+      if (![f.plan, f.done, f.blockers].some(x => String(x).trim())) { err.textContent = 'Write at least one of: Plan for today, Done, or Blockers / notes.'; return; }
+      const btn = $('#df-save'); btn.disabled = true; err.textContent = '';
+      try {
+        const { entry } = await api('dailySave', { entry: f });
+        const i = st.entries.findIndex(x => x.ID === entry.ID);
+        if (i >= 0) st.entries[i] = entry; else st.entries.unshift(entry);
+        st.entries.sort((a, b) => a.Date === b.Date ? String(b.Updated).localeCompare(String(a.Updated)) : (a.Date < b.Date ? 1 : -1));
+        if (entry.Date === st.today) { S.dailyPostedToday = true; st.missingToday = st.missingToday.filter(n => n !== S.me.name); paintDailyDot(); }
+        st.dirty = false;
+        toast(existing ? 'Update saved' : 'Update posted');
+        renderDaily();
+      } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
+    };
+    const del = $('#df-delete');
+    if (del) del.onclick = async () => {
+      if (!del.dataset.armed) { del.dataset.armed = '1'; del.textContent = 'Confirm delete'; del.classList.add('danger'); setTimeout(() => { if (document.contains(del)) { delete del.dataset.armed; del.textContent = 'Delete'; del.classList.remove('danger'); } }, 4000); return; }
+      del.disabled = true;
+      try {
+        await api('dailyDelete', { id: existing.ID });
+        st.entries = st.entries.filter(x => x.ID !== existing.ID);
+        if (existing.Date === st.today) { S.dailyPostedToday = false; paintDailyDot(); }
+        fillForm(f.date); toast('Update deleted'); renderDaily();
+      } catch (ex) { $('#df-error').textContent = ex.message; del.disabled = false; }
+    };
+
+    // feed
+    $$('[data-ddays]', v).forEach(b => b.onclick = async () => { st.days = b.dataset.ddays; st.entries = null; renderDaily(); });
+    if ($('#dl-person')) $('#dl-person').onchange = e => { st.person = e.target.value; renderDaily(); };
+    const qi = $('#dl-q');
+    qi.oninput = debounce(() => { st.q = qi.value; renderDaily(); const n = $('#dl-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
+    $$('[data-dedit]', v).forEach(b => b.onclick = () => {
+      if (st.dirty && !confirmDiscard()) return;
+      fillForm(b.dataset.dedit); renderDaily();
+      const t = $('#df-plan'); if (t) { t.focus(); t.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+    });
+  }
+
+  function confirmDiscard() {
+    const err = $('#df-error');
+    if (err && err.dataset.warned !== '1') { err.textContent = 'You have unsaved text. Click again to discard it, or save first.'; err.dataset.warned = '1'; return false; }
+    return true;
+  }
+
+  function paintDailyDot() {
+    const b = $('#n-daily');
+    if (b) b.classList.toggle('hidden', !!S.dailyPostedToday);
   }
 
   // ============================================================ TEAM (admins only)

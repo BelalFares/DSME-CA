@@ -699,3 +699,51 @@ main > * { flex: none; }
 }
 @media (max-width: 760px) { .page-head { flex-wrap: nowrap; } .ph-title { flex-wrap: nowrap; gap: 10px; } .ph-title h1 { white-space: nowrap; } .ph-title .seg button { padding: 6px 10px; } }
 @media (max-width: 760px) { .ph-title { flex-direction: column; align-items: stretch; } .ph-title .seg { display: flex; } .ph-title .seg button { flex: 1; justify-content: center; } .seg button { white-space: nowrap; } .dcard .ch-tools { scrollbar-width: none; } }
+
+/* ================================================================ daily updates */
+.nav-dot { width: 8px; height: 8px; border-radius: 50%; background: #fbb315; box-shadow: 0 0 0 2px rgba(255,255,255,.35); flex: none; }
+.daily { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(340px, 440px) minmax(0, 1fr); gap: 12px; }
+.daily .card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.daily .card-head { flex: none; padding: 14px 16px 0; align-items: center; }
+.daily .card-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 16px 16px; }
+.daily-form .card-body { display: flex; flex-direction: column; gap: 14px; }
+.daily-form textarea { min-height: 92px; }
+.daily-form .field:nth-of-type(3) textarea { min-height: 64px; }
+.date-input { height: 34px; padding: 0 10px; flex: none; }
+.daily-actions { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
+.daily-actions .spacer { flex: 1; }
+.daily-form .form-error { margin: 0; min-height: 0; }
+.daily-search { margin-bottom: 12px; }
+.daily-search .search { width: 100%; }
+.missing-today, .ok-today { margin-bottom: 14px; align-items: center; flex-wrap: wrap; }
+.missing-today .who-cell { margin: 2px 10px 2px 0; }
+.ok-today { background: color-mix(in srgb, var(--good) 12%, transparent); color: var(--good-ink); }
+.day-group { margin-bottom: 18px; }
+.day-head { position: sticky; top: -12px; z-index: 1; display: flex; align-items: baseline; gap: 8px; padding: 8px 0 8px; background: var(--surface); font-weight: 700; font-size: 13px; }
+.day-head span { font-weight: 500; color: var(--ink-3); font-size: 12px; }
+.update { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: var(--surface); }
+.update.mine { border-color: color-mix(in srgb, var(--brand) 35%, var(--line)); background: color-mix(in srgb, var(--brand-soft) 45%, var(--surface)); }
+.update header { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.update header .when { color: var(--ink-3); font-size: 12px; margin-left: auto; }
+.u-block { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 6px 0; border-top: 1px dashed var(--line); }
+.u-block:first-of-type { border-top: 0; }
+.u-label { font-size: 12px; font-weight: 600; color: var(--ink-3); padding-top: 1px; }
+.u-text { white-space: pre-wrap; word-break: break-word; font-size: 13.5px; }
+.u-blockers .u-label { color: var(--warning-ink); }
+@media (max-width: 1100px), (max-height: 560px) {
+  .daily { grid-template-columns: minmax(0, 1fr); }
+  .daily .card { overflow: visible; }
+  .daily .card-body { overflow: visible; }
+  .day-head { top: 0; }
+}
+@media (max-width: 760px) {
+  .topbar .tabs .nav-dot { position: absolute; top: 6px; left: 50%; margin-left: 8px; }
+  .daily .card-head { flex-wrap: wrap; row-gap: 8px; }
+  .date-input { width: 100%; height: 44px; font-size: 16px; }
+  .u-block { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .daily-actions .btn { height: 44px; flex: 1; justify-content: center; }
+  .daily-actions .spacer { display: none; }
+  .day-head { top: 56px; }
+}
+@media (max-width: 760px) { .topbar .tabs button > span:not(.ico):not(.nav-badge):not(.nav-dot) { display: none; } .topbar .tabs button::after { content: attr(data-short); display: block; font-size: 10.5px; } }
+@media (max-width: 760px) { .daily-search { width: 100%; } }
