@@ -110,6 +110,7 @@
   // ------------------------------------------------------------ rules
   // Use Case holds one or more values from the list, joined with ", "
   const UC_OLD = 'Use Case not from the list';
+  const UC_OLD_BAR = 'Old value, not from the list';
   const splitTags = v => String(v || '').split(/\s*,\s*/).filter(Boolean);
   const oldTags = v => { const l = S.lists['Use Case'] || []; return l.length ? splitTags(v).filter(t => !l.includes(t)) : []; };
   const isOverdue = (r, key) => key === 'pocs'
@@ -418,8 +419,15 @@
     const regionCounts = countBy(mixRows, 'Region');
     const ucList = S.lists['Use Case'] || [];
     const ucMap = {};
-    mixRows.forEach(r => splitTags(r['Use Case']).filter(t => ucList.includes(t)).forEach(t => { ucMap[t] = (ucMap[t] || 0) + 1; }));
-    const useCounts = Object.entries(ucMap).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    let ucOld = 0, ucNone = 0;
+    mixRows.forEach(r => {
+      const tags = splitTags(r['Use Case']);
+      if (!tags.length) { ucNone++; return; }
+      if (tags.some(t => !ucList.includes(t))) { ucOld++; return; }
+      tags.forEach(t => { ucMap[t] = (ucMap[t] || 0) + 1; });
+    });
+    const useCounts = Object.entries(ucMap).sort((a, b) => b[1] - a[1]).slice(0, 7)
+      .concat(ucOld ? [[UC_OLD_BAR, ucOld]] : []).concat(ucNone ? [['(not set)', ucNone]] : []);
     const mix = BUCKETS.map(([name, color, fn, filt]) => ({ name, color, n: mixRows.filter(fn).length, filt })).filter(b => b.n);
 
     const team = ownerOpts.concat(['_none']).map(o => {
@@ -645,13 +653,13 @@
 
   function hbars(entries, field, base, view = 'pocs') {
     if (!entries.length) return '<div class="empty">No data in this scope</div>';
-    const top = entries.filter(e => e[0] !== '(not set)').slice(0, 7);
-    const none = entries.find(e => e[0] === '(not set)');
-    const rows = none ? top.concat([none]) : top;
+    const grey = k => k === '(not set)' || k === UC_OLD_BAR;
+    const top = entries.filter(e => !grey(e[0])).slice(0, 7);
+    const rows = top.concat(entries.filter(e => grey(e[0])));
     const max = Math.max(1, ...rows.map(e => e[1]));
     return `<div class="hbars">${rows.map(([k, n]) => {
       const f = Object.assign({}, base);
-      if (field === '_q') f._q = k; else f[field] = k === '(not set)' ? '_blank' : k;
+      if (k === UC_OLD_BAR) f._missing = 1; else if (field === '_q') f[k === '(not set)' ? 'Use Case' : '_q'] = k === '(not set)' ? '_blank' : k; else f[field] = k === '(not set)' ? '_blank' : k;
       return `<div class="hbar" role="button" tabindex="0" data-go="${view}" data-f='${escAttr(JSON.stringify(f))}' data-tip-title="${esc(k)}" data-tip-rows='${escAttr(JSON.stringify([{ c: k === '(not set)' ? 'var(--s-none)' : 'var(--s1)', l: 'Records', v: n }]))}'>
         <span class="name">${esc(k)}</span><span class="track"><span class="fill ${k === '(not set)' ? 'none' : ''}" style="width:${(100 * n / max).toFixed(1)}%"></span></span><span class="n">${n}</span></div>`;
     }).join('')}</div>`;
@@ -799,6 +807,7 @@
         if (!f[k]) continue;
         if (f[k] === '_blank' ? r[k] : r[k] !== f[k]) return false;
       }
+      if (f['Use Case'] === '_blank' && r['Use Case']) return false;
       if (f._mine && r.Owner !== S.me.name) return false;
       if (f._missing && !gaps(r, key).length) return false;
       if (f._active && !ACTIVE.includes(r.Status)) return false;
