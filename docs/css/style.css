@@ -747,3 +747,46 @@ main > * { flex: none; }
 }
 @media (max-width: 760px) { .topbar .tabs button > span:not(.ico):not(.nav-badge):not(.nav-dot) { display: none; } .topbar .tabs button::after { content: attr(data-short); display: block; font-size: 10.5px; } }
 @media (max-width: 760px) { .daily-search { width: 100%; } }
+
+/* ================================================================ daily updates: team view (read-only list) */
+.dt-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.dt-chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 10px; font-size: 13px; background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); }
+.dt-chip .ico { width: 16px; height: 16px; color: var(--ink-3); }
+.dt-chip.good { background: color-mix(in srgb, var(--good) 10%, var(--surface)); border-color: color-mix(in srgb, var(--good) 30%, var(--line)); color: var(--good-ink); }
+.dt-chip.good .ico { color: var(--good); }
+.dt-chip.warn { background: color-mix(in srgb, var(--warning) 12%, var(--surface)); border-color: color-mix(in srgb, var(--warning) 35%, var(--line)); color: var(--warning-ink); }
+.dt-chip.warn .ico { color: var(--warning-ink); }
+.dt-readonly { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: .05em; }
+.dt-readonly .ico { width: 14px; height: 14px; }
+
+.dlist { table-layout: fixed; }
+.dlist th:nth-child(1), .dlist td:nth-child(1) { width: 118px; }
+.dlist th:nth-child(2), .dlist td:nth-child(2) { width: 150px; }
+.dlist th:nth-child(6), .dlist td:nth-child(6) { width: 70px; text-align: right; }
+.dlist th.nosort { cursor: default; }
+.dlist td { white-space: normal; vertical-align: top; padding-top: 10px; padding-bottom: 10px; }
+.dlist tbody tr { cursor: pointer; }
+.dlist .dl-date { display: flex; flex-direction: column; line-height: 1.25; }
+.dlist .dl-date b { font-weight: 600; font-size: 13px; }
+.dlist .dl-date small { color: var(--ink-3); font-size: 11.5px; }
+.dlist .who-cell { white-space: nowrap; }
+.dlist .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; font-size: 13px; line-height: 1.45; }
+.dlist tr.open .clamp { display: block; -webkit-line-clamp: unset; white-space: pre-wrap; }
+.dlist tr.open td { background: var(--surface-2); }
+.dlist td[data-col="Blockers"] .clamp { color: var(--warning-ink); }
+
+@media (max-width: 760px) {
+  .dt-summary { flex-wrap: nowrap; overflow-x: auto; margin: 0 -12px 12px; padding: 2px 12px; scrollbar-width: none; }
+  .dt-summary::-webkit-scrollbar { display: none; }
+  .dt-chip { flex: none; }
+  .dt-readonly { display: none; }
+  .dlist { table-layout: auto; }
+  .dlist td, .dlist td:nth-child(n) { width: auto; text-align: left; }
+  .dlist td[data-col="Date"] { order: -3; }
+  .dlist td[data-col="Person"] { order: -3; }
+  .dlist td[data-col="Plan"], .dlist td[data-col="Done"], .dlist td[data-col="Blockers"] { grid-column: 1 / -1; }
+  .dlist td[data-col="Date"]::before, .dlist td[data-col="Person"]::before, .dlist td[data-col="Updated"]::before { display: none; }
+  .dlist td[data-col="Updated"] { position: absolute; top: 14px; right: 14px; }
+  .dlist td:has(.unassigned) { display: none; }
+}
+@media (max-width: 760px) { .page-head .actions:has(> :only-child) { grid-template-columns: minmax(0, 1fr); } }
