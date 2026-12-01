@@ -813,3 +813,17 @@ main > * { flex: none; }
   .sk-row > :nth-child(n+3) { grid-column: 1 / -1; }
   .sk-row-team { grid-template-columns: 32px 1fr; }
 }
+
+/* ================================================================ use case tags (multi-select) */
+.field .label-note { margin-left: 8px; font-weight: 400; font-size: 12px; color: var(--ink-3); }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+.tag { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
+.tag .ico { display: none; width: 13px; height: 13px; }
+.tag:hover { border-color: var(--brand); color: var(--ink); }
+.tag[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+.tag[aria-pressed="true"] .ico { display: inline-flex; }
+.tag:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.field.invalid .tags { border-color: var(--critical); box-shadow: 0 0 0 3px color-mix(in srgb, var(--critical) 12%, transparent); }
+.tags-old { display: flex; gap: 8px; align-items: flex-start; margin: 2px 0 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent); color: var(--ink-2); font-size: 12.5px; line-height: 1.45; }
+.tags-old .ico { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--warning, #b45309); }
+@media (max-width: 760px) { .tag { height: 36px; } }
