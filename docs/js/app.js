@@ -205,7 +205,8 @@
       S.admin = String(S.me.role).toLowerCase() === 'admin';
       $('#nav-team').classList.toggle('hidden', !S.admin);
       paintDailyDot();
-      if (saved && ['dashboard', 'pocs', 'presales', 'missing', 'daily'].concat(S.admin ? ['team'] : []).includes(saved)) S.view = saved;
+      S.view = viewFromHash() || (views().includes(saved) ? saved : S.view);
+      history.replaceState(null, '', '#' + S.view);
       render();
     } catch (e) {
       showLogin(e.message);
@@ -213,6 +214,21 @@
   }
 
   function init() {
+    // stylesheet failed to load (old copy from the browser cache): reload once with a fresh copy
+    if (!getComputedStyle(document.documentElement).getPropertyValue('--line').trim() && !read('ca_css_retry', true)) {
+      store('ca_css_retry', '1', true);
+      location.reload();
+      return;
+    }
+    store('ca_css_retry', null, true);
+    // page restored from the Back/Forward cache: reload so it is never a stale copy
+    window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+    window.addEventListener('popstate', () => {
+      if (!S.me) return;
+      closeDrawer();
+      const v = viewFromHash() || 'dashboard';
+      if (v !== S.view) go(v, null, true);
+    });
     hydrateIcons();
     $$('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.view)));
     $('#brand-link').addEventListener('click', e => { e.preventDefault(); go('dashboard'); });
@@ -262,7 +278,12 @@
     });
   }
 
-  function go(view, filters) {
+  // views reachable by URL (#daily, #pocs, ...) so the browser Back/Forward buttons move between tabs
+  const views = () => ['dashboard', 'pocs', 'presales', 'daily', 'missing'].concat(S.admin ? ['team'] : []);
+  const viewFromHash = () => { const h = location.hash.slice(1); return views().includes(h) ? h : null; };
+
+  function go(view, filters, fromHistory) {
+    if (!fromHistory && location.hash !== '#' + view) history.pushState(null, '', '#' + view);
     S.view = view;
     store('ca_view', view);
     if (filters) S.f[view] = filters;
@@ -981,7 +1002,7 @@
     const v = $('#view');
     const st = S.daily;
     if (!st.entries) {
-      v.innerHTML = `<div class="page-head"><div><h1>Daily updates</h1><p class="sub">Loading…</p></div></div>`;
+      v.innerHTML = dailySkeleton(st.mode);
       try { await loadDaily(); fillForm(st.form.date); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
       if (S.view !== 'daily') return;
     }
@@ -1098,6 +1119,25 @@
   }
 
   // ---- Team view: read-only, compact list of everyone's updates (people who can see others only)
+  // placeholder shaped like the page while the updates load
+  function dailySkeleton(mode) {
+    const sk = (w, h = 12, cls = '') => `<span class="sk ${cls}" style="width:${w};height:${h}px"></span>`;
+    const head = `<div class="page-head"><div><h1>Daily updates</h1><p class="sub">Loading updates…</p></div></div>`;
+    if (mode === 'team') {
+      const rows = Array.from({ length: 8 }, (_, i) => `<div class="sk-row">${sk('84px')}${sk('110px')}${sk(['70%', '55%', '80%', '62%'][i % 4])}${sk(['48%', '65%', '40%', '58%'][i % 4])}${sk('40px')}</div>`).join('');
+      return `${head}<section class="card sk-wrap" aria-busy="true" aria-label="Loading">
+        <div class="sk-toolbar">${sk('220px', 34, 'sk-box')}${sk('120px', 34, 'sk-box')}${sk('140px', 34, 'sk-box')}</div>${rows}</section>`;
+    }
+    const field = h => `<div class="sk-field">${sk('90px', 10)}${sk('100%', h, 'sk-box')}</div>`;
+    const item = i => `<div class="sk-item"><span class="sk sk-avatar"></span><div class="sk-lines">${sk('120px')}${sk(['90%', '75%', '85%'][i % 3])}${sk(['60%', '70%', '45%'][i % 3])}</div></div>`;
+    return `${head}<div class="daily" aria-busy="true" aria-label="Loading">
+      <section class="card sk-wrap"><div class="sk-head">${sk('140px', 16)}${sk('130px', 34, 'sk-box')}</div>
+        ${field(92)}${field(92)}${field(64)}<div class="sk-actions">${sk('110px', 36, 'sk-box')}</div></section>
+      <section class="card sk-wrap">${sk('100%', 36, 'sk-box')}
+        ${[0, 1, 2].map(i => `<div class="sk-group">${sk('90px', 10)}${item(i)}${i < 2 ? item(i + 1) : ''}</div>`).join('')}</section>
+    </div>`;
+  }
+
   function dailyModeSwitch() {
     if (!S.daily.seesOthers) return '';
     const m = S.daily.mode;
@@ -1232,7 +1272,7 @@
         </form>
         <p class="form-error" id="t-error" role="alert" style="margin:0 18px 14px"></p>
       </section>
-      <section class="card table-card"><div class="table-scroll" id="team-list"><p class="empty">Loading team…</p></div></section>`;
+      <section class="card table-card"><div class="table-scroll" id="team-list"><div class="sk-wrap" aria-busy="true" aria-label="Loading team">${Array.from({ length: 5 }, () => '<div class="sk-row sk-row-team"><span class="sk sk-avatar"></span><span class="sk" style="width:160px;height:12px"></span><span class="sk" style="width:200px;height:12px"></span><span class="sk" style="width:70px;height:12px"></span></div>').join('')}</div></div></section>`;
 
     $('#team-form').onsubmit = async e => {
       e.preventDefault();
