@@ -946,7 +946,8 @@
   // ============================================================ DAILY UPDATES
   // Everyone writes their own update; who can read others is decided by the server (DAILY_VISIBILITY).
   const D0 = () => ({ entries: null, today: TODAY, seesOthers: false, missingToday: [], days: '30', person: '', q: '',
-                      form: { date: TODAY, plan: '', done: '', blockers: '' }, dirty: false });
+                      form: { date: TODAY, plan: '', done: '', blockers: '' }, dirty: false,
+                      mode: read('ca_daily_mode') === 'team' ? 'team' : 'post', blockersOnly: false, open: {}, sort: ['Date', -1] });
   S.daily = D0();
 
   const DAILY_FIELDS = [
@@ -984,6 +985,7 @@
       try { await loadDaily(); fillForm(st.form.date); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
       if (S.view !== 'daily') return;
     }
+    if (st.mode === 'team' && st.seesOthers) return renderDailyTeam();
     const f = st.form;
     const existing = myEntry(f.date);
     const q = st.q.toLowerCase();
@@ -996,7 +998,7 @@
 
     v.innerHTML = `
       <div class="page-head">
-        <div><h1>Daily updates</h1><p class="sub">${st.seesOthers ? 'Post your update, and see the team’s.' : 'Post your update. Only you and the admins can see it.'}</p></div>
+        <div class="ph-title"><div><h1>Daily updates</h1><p class="sub">${st.seesOthers ? 'Post your update, and see the team’s.' : 'Post your update. Only you and the admins can see it.'}</p></div>${dailyModeSwitch()}</div>
       </div>
       <div class="daily">
         <section class="card daily-form" aria-labelledby="df-title">
@@ -1047,6 +1049,7 @@
         </section>
       </div>`;
 
+    bindDailyMode();
     // form
     const form = $('#daily-form');
     form.oninput = e => { if (e.target.name) { f[e.target.name] = e.target.value; st.dirty = true; } };
@@ -1092,6 +1095,111 @@
       fillForm(b.dataset.dedit); renderDaily();
       const t = $('#df-plan'); if (t) { t.focus(); t.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
     });
+  }
+
+  // ---- Team view: read-only, compact list of everyone's updates (people who can see others only)
+  function dailyModeSwitch() {
+    if (!S.daily.seesOthers) return '';
+    const m = S.daily.mode;
+    return `<div class="seg" role="tablist" aria-label="Daily updates view">
+      <button role="tab" aria-selected="${m === 'post'}" class="${m === 'post' ? 'on' : ''}" data-dmode="post">${icon('pencil')}Post &amp; feed</button>
+      <button role="tab" aria-selected="${m === 'team'}" class="${m === 'team' ? 'on' : ''}" data-dmode="team">${icon('table')}Team view</button>
+    </div>`;
+  }
+
+  function bindDailyMode() {
+    $$('[data-dmode]').forEach(b => b.onclick = () => {
+      if (S.daily.mode === b.dataset.dmode) return;
+      if (S.daily.mode === 'post' && S.daily.dirty && !confirmDiscard()) return;
+      S.daily.mode = b.dataset.dmode;
+      store('ca_daily_mode', S.daily.mode);
+      renderDaily();
+    });
+  }
+
+  function renderDailyTeam() {
+    const st = S.daily;
+    const v = $('#view');
+    const q = st.q.toLowerCase();
+    const people = [...new Set(st.entries.map(e => e.Person))].sort();
+    let rows = st.entries.filter(e => (!st.person || e.Person === st.person) &&
+      (!st.blockersOnly || String(e.Blockers || '').trim()) &&
+      (!q || [e.Plan, e.Done, e.Blockers, e.Person].join(' ').toLowerCase().includes(q)));
+    const [sc, sd] = st.sort;
+    rows = rows.slice().sort((a, b) => {
+      const k = sc === 'Person' ? String(a.Person).localeCompare(String(b.Person)) : (a.Date < b.Date ? -1 : a.Date > b.Date ? 1 : 0);
+      return (k || String(a.Updated).localeCompare(String(b.Updated))) * sd;
+    });
+    const postedToday = new Set(st.entries.filter(e => e.Date === st.today).map(e => e.Email)).size;
+    const teamSize = postedToday + st.missingToday.length;
+    const blockers = st.entries.filter(e => String(e.Blockers || '').trim()).length;
+    const cols = [['Date', 'Date'], ['Person', 'Person'], ['Plan', 'Plan for today'], ['Done', 'Done'], ['Blockers', 'Blockers / notes'], ['Updated', 'Time']];
+    const cell = (e, k) => {
+      if (k === 'Date') return `<span class="dl-date"><b>${esc(dayLabel(e.Date))}</b><small>${esc(e.Date)}</small></span>`;
+      if (k === 'Person') return `<span class="who-cell"><span class="avatar">${esc(initials(e.Person))}</span>${esc(e.Person)}</span>`;
+      if (k === 'Updated') return `<span class="date">${esc((e.Updated || '').slice(11))}</span>`;
+      const t = String(e[k] || '').trim();
+      return t ? `<div class="clamp">${esc(t)}</div>` : '<span class="unassigned">—</span>';
+    };
+
+    v.innerHTML = `
+      <div class="page-head">
+        <div class="ph-title"><h1>Daily updates</h1>${dailyModeSwitch()}</div>
+        <div class="actions"><button class="btn" id="dt-export">${icon('download')}Export</button></div>
+      </div>
+      <div class="dt-summary">
+        <div class="dt-chip ${postedToday === teamSize && teamSize ? 'good' : ''}">${icon('good')}<span><b>${postedToday} of ${teamSize}</b> posted today</span></div>
+        <div class="dt-chip ${st.missingToday.length ? 'warn' : ''}">${icon('clock')}<span>${st.missingToday.length ? `<b>Not posted:</b> ${esc(st.missingToday.join(', '))}` : 'Everyone has posted today'}</span></div>
+        <div class="dt-chip ${blockers ? 'warn' : ''}">${icon('warning')}<span><b>${blockers}</b> update${blockers === 1 ? '' : 's'} with blockers in period</span></div>
+        <span class="dt-readonly">${icon('info')}View only</span>
+      </div>
+      <div class="filters">
+        <div class="search-wrap">${icon('search')}<input type="search" class="search" id="dt-q" placeholder="Search updates…" value="${esc(st.q)}" aria-label="Search updates"></div>
+        <div class="seg" role="radiogroup" aria-label="Period">${[['7', '7 days'], ['30', '30 days'], ['90', '90 days']].map(([k, l]) => `<button role="radio" aria-checked="${st.days === k}" class="${st.days === k ? 'on' : ''}" data-ddays="${k}">${l}</button>`).join('')}</div>
+        <select class="select ${st.person ? 'on' : ''}" id="dt-person" aria-label="Person"><option value="">Everyone</option>${people.map(p => `<option ${st.person === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+        <label class="check"><input type="checkbox" id="dt-blk" ${st.blockersOnly ? 'checked' : ''}> Only with blockers</label>
+        ${st.q || st.person || st.blockersOnly ? '<button class="link-btn" id="dt-clear">Clear</button>' : ''}
+      </div>
+      <section class="card table-card">
+        <div class="table-scroll">
+          <table class="list dlist">
+            <thead><tr>${cols.map(([k, l]) => `<th ${['Date', 'Person'].includes(k) ? `data-dsort="${k}" aria-sort="${sc === k ? (sd > 0 ? 'ascending' : 'descending') : 'none'}"` : 'class="nosort"'}>${l}${sc === k ? `<span class="arrow">${sd > 0 ? '↑' : '↓'}</span>` : ''}</th>`).join('')}</tr></thead>
+            <tbody>${rows.map(e => `<tr tabindex="0" data-did="${esc(e.ID)}" class="${st.open[e.ID] ? 'open' : ''}" aria-expanded="${!!st.open[e.ID]}">
+              ${cols.map(([k, l]) => `<td data-col="${k}" data-label="${l}">${cell(e, k)}</td>`).join('')}</tr>`).join('')}</tbody>
+          </table>
+          ${rows.length ? '' : `<div class="empty">${icon('clipboard')}<div>No updates match.</div></div>`}
+        </div>
+        <div class="table-foot"><span>Showing ${rows.length} of ${st.entries.length} updates</span><span>Click a row to read it in full</span></div>
+      </section>`;
+
+    bindDailyMode();
+    const qi = $('#dt-q');
+    qi.oninput = debounce(() => { st.q = qi.value; renderDailyTeam(); const n = $('#dt-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
+    $$('[data-ddays]', v).forEach(b => b.onclick = () => { st.days = b.dataset.ddays; st.entries = null; renderDaily(); });
+    $('#dt-person').onchange = e => { st.person = e.target.value; renderDailyTeam(); };
+    $('#dt-blk').onchange = e => { st.blockersOnly = e.target.checked; renderDailyTeam(); };
+    if ($('#dt-clear')) $('#dt-clear').onclick = () => { st.q = ''; st.person = ''; st.blockersOnly = false; renderDailyTeam(); };
+    $$('th[data-dsort]', v).forEach(th => th.onclick = () => {
+      const k = th.dataset.dsort;
+      st.sort = [k, st.sort[0] === k ? -st.sort[1] : (k === 'Date' ? -1 : 1)];
+      renderDailyTeam();
+    });
+    $$('tbody tr[data-did]', v).forEach(tr => {
+      const toggle = () => { const id = tr.dataset.did; st.open[id] = !st.open[id]; tr.classList.toggle('open', st.open[id]); tr.setAttribute('aria-expanded', st.open[id]); };
+      tr.onclick = toggle;
+      tr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+    });
+    $('#dt-export').onclick = () => {
+      const head = ['Date', 'Person', 'Plan for today', 'Done', 'Blockers / notes', 'Updated'];
+      const qv = x => `"${String(x == null ? '' : x).replace(/"/g, '""')}"`;
+      const csv = [head.map(qv).join(',')].concat(rows.map(e => [e.Date, e.Person, e.Plan, e.Done, e.Blockers, e.Updated].map(qv).join(','))).join('\r\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
+      a.download = `Daily_updates_${st.today}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast(`Exported ${rows.length} updates`);
+    };
   }
 
   function confirmDiscard() {
