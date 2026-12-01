@@ -58,7 +58,7 @@
       { k: 'Account', type: 'account', req: true, g: 'Engagement' },
       { k: 'Activity', ph: 'e.g. Redemo SFD, Integration', g: 'Engagement' },
       { k: 'Type', list: 'Type', req: true, g: 'Engagement' },
-      { k: 'Use Case', req: true, ph: 'e.g. AML, Fraud, Data Governance', g: 'Engagement' },
+      { k: 'Use Case', type: 'tags', list: 'Use Case', req: true, full: true, g: 'Engagement' },
       { k: 'Region', list: 'Region', req: true, g: 'Engagement' },
       { k: 'Priority', list: 'Priority', req: true, g: 'Engagement' },
       { k: 'Owner', list: 'Owner', req: true, g: 'People' },
@@ -79,7 +79,7 @@
       { k: 'Kind', list: 'Request Kind', req: true, g: 'Request' },
       { k: 'Account', type: 'account', reqIf: r => r.Kind !== 'Internal', g: 'Request' },
       { k: 'Linked PoC ID', type: 'poclink', g: 'Request' },
-      { k: 'Use Case', g: 'Request' },
+      { k: 'Use Case', type: 'tags', list: 'Use Case', full: true, g: 'Request' },
       { k: 'Region', list: 'Region', g: 'Request' },
       { k: 'Priority', list: 'Priority', req: true, g: 'Request' },
       { k: 'Owner', list: 'Owner', req: true, g: 'People' },
@@ -108,6 +108,10 @@
   };
 
   // ------------------------------------------------------------ rules
+  // Use Case holds one or more values from the list, joined with ", "
+  const UC_OLD = 'Use Case not from the list';
+  const splitTags = v => String(v || '').split(/\s*,\s*/).filter(Boolean);
+  const oldTags = v => { const l = S.lists['Use Case'] || []; return l.length ? splitTags(v).filter(t => !l.includes(t)) : []; };
   const isOverdue = (r, key) => key === 'pocs'
     ? ACTIVE.includes(r.Status) && r['Expected Date'] && r['Expected Date'] < TODAY && !r['Actual Date']
     : ACTIVE.includes(r.Status) && r['Due Date'] && r['Due Date'] < TODAY;
@@ -121,10 +125,11 @@
       if (need && !rec[f.k]) out.push(f.k);
     });
     if (key === 'pocs' && FINISHED.includes(rec.Status) && ['PoC', 'Demo'].includes(rec.Type) && !RECORDED.includes(rec.Outcome)) out.push('Outcome');
+    if (oldTags(rec['Use Case']).length) out.push(UC_OLD);
     return out;
   }
   function problems(rec, key) {
-    const p = gaps(rec, key).map(g => g + ' missing');
+    const p = gaps(rec, key).map(g => g === UC_OLD ? g : g + ' missing');
     if (isOverdue(rec, key)) p.push(`Overdue ${overdueDays(rec, key)}d`);
     return p;
   }
@@ -409,6 +414,12 @@
       ['No status', 'var(--s-none)', r => !r.Status, { Status: '_blank' }],
     ];
     const mixRows = m.clients.filter(r => inWin(refDate(r, 'pocs'), w) || ACTIVE.includes(r.Status));
+    // region / use case charts: same scope as the pipeline mix, so a short period still shows the live work
+    const regionCounts = countBy(mixRows, 'Region');
+    const ucList = S.lists['Use Case'] || [];
+    const ucMap = {};
+    mixRows.forEach(r => splitTags(r['Use Case']).filter(t => ucList.includes(t)).forEach(t => { ucMap[t] = (ucMap[t] || 0) + 1; }));
+    const useCounts = Object.entries(ucMap).sort((a, b) => b[1] - a[1]).slice(0, 8);
     const mix = BUCKETS.map(([name, color, fn, filt]) => ({ name, color, n: mixRows.filter(fn).length, filt })).filter(b => b.n);
 
     const team = ownerOpts.concat(['_none']).map(o => {
@@ -426,8 +437,6 @@
     const sevRank = { critical: 0, serious: 1, warning: 2 };
     attn.sort((a, b) => sevRank[a.sev] - sevRank[b.sev] || b.rank - a.rank);
 
-    const regionCounts = countBy(m.inP, 'Region');
-    const useCounts = countBy(m.inP.filter(r => r['Use Case']), 'Use Case').slice(0, 8);
 
     // presales
     const preOpen = R.filter(r => ACTIVE.includes(r.Status));
@@ -476,7 +485,7 @@
         </div>
       </div>
       <div class="dash-bottom">
-        ${card('Engagements', ct === 'month' ? 'Delivered per month, last 12 months, by type' : 'Client engagements in period', 'chart', chartBody, chartTable, chartTabs)}
+        ${card('Engagements', ct === 'month' ? 'Delivered per month, last 12 months, by type' : 'In period plus everything still live', 'chart', chartBody, chartTable, chartTabs)}
         ${card('Pipeline mix', 'In period plus everything still live', 'mix', segbar(mix, 'pocs', B), dataTable(['Group', 'Records', 'Share'], mix.map(x => [x.name, x.n, pct(x.n, sum(mix))])))}
         ${card('Needs attention', attn.length ? `${attn.length} item${attn.length > 1 ? 's' : ''}, most urgent first` : 'Nothing urgent', 'attn', attnList(attn), null)}
         ${card('Team health', 'Click a person to open their records', 'team', teamTable(team), null)}
@@ -1371,6 +1380,18 @@
     form.oninput = form.onchange = e => { if (e.target.closest('.field')) e.target.closest('.field').dataset.touched = '1'; markRequired(key); };
     const acc = form.querySelector('[name="Account"]');
     if (acc) acc.addEventListener('change', () => accountHint(acc, accs));
+    $$('.tags', form).forEach(box => box.addEventListener('click', e => {
+      const b = e.target.closest('.tag');
+      if (!b) return;
+      b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true');
+      const field = box.closest('.field');
+      // picking replaces any old free-text value with the chosen list values
+      field.querySelector('input[type="hidden"]').value = $$('.tag[aria-pressed="true"]', box).map(x => x.dataset.tag).join(', ');
+      const note = field.querySelector('.tags-old');
+      if (note) note.remove();
+      field.dataset.touched = '1';
+      markRequired(key);
+    }));
     if (!isNew) { $$('.field', form).forEach(b => { b.dataset.touched = '1'; }); }
     markRequired(key);
     form.onsubmit = e => { e.preventDefault(); submit(); };
@@ -1412,6 +1433,15 @@
     const req = f.req ? '<span class="req" aria-hidden="true">*</span>' : f.reqIf ? '<span class="req cond" aria-hidden="true">*</span>' : '';
     const id = 'f-' + f.k.replace(/\W/g, '');
     let input;
+    if (f.type === 'tags' && (S.lists[f.list] || []).length) {
+      const opts = S.lists[f.list] || [];
+      const on = splitTags(v);
+      const old = on.filter(t => !opts.includes(t));
+      input = `<input type="hidden" id="${id}" name="${esc(f.k)}" value="${esc(v)}">
+        <div class="tags" role="group" aria-labelledby="${id}-l">${opts.map(o => `<button type="button" class="tag" aria-pressed="${on.includes(o)}" data-tag="${esc(o)}">${icon('check')}${esc(o)}</button>`).join('')}</div>
+        ${old.length ? `<p class="tags-old">${icon('warning')}<span>Old value: <b>${esc(old.join(', '))}</b>. Pick the matching use cases above. The old text stays in the History tab.</span></p>` : ''}`;
+      return `<div class="field ${f.full ? 'full' : ''}" data-k="${esc(f.k)}"><label id="${id}-l">${esc(f.k)}${req}<span class="label-note">Pick one or more</span></label>${input}<span class="hint" aria-live="polite"></span></div>`;
+    }
     if (f.list) {
       const opts = S.lists[f.list] || [];
       const extra = v && !opts.includes(v) ? `<option selected>${esc(v)}</option>` : '';

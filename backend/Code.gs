@@ -27,6 +27,11 @@ const LISTS = {
   Priority: ['High', 'Medium', 'Low'],
   Outcome: ['Open', 'Won', 'Lost', 'No Decision'],
   'Request Kind': ['Client Request', 'RFP/Tender', 'Internal'],
+  // a record can have several, stored as "AML, Fraud (SFD)"
+  'Use Case': ['AML', 'Fraud (SFD)', 'Sanctions & Screening', 'CDD/KYC', 'FATCA/CRS', 'FCA',
+               'TBML / Trade Finance', 'Case Management', 'Credit & Risk', 'GRC', 'AI / GenAI',
+               'Analytics & ML', 'BI & Visualisation', 'Data Governance', 'Data Platform',
+               'Modernisation & Upgrade', 'Automation', 'Healthcare', 'Other'],
 };
 
 // Fields that must be filled before a record can be saved.
@@ -367,6 +372,11 @@ function save_(user, key, incoming) {
     // only the fields the user changed are sent; merge them onto the stored row
     const merged = Object.assign({}, current, clean_(incoming));
     validate_(key, merged, lists);
+    // checked only when changed, so old records can still be edited until someone picks new use cases
+    if (incoming['Use Case']) {
+      const bad = splitTags_(incoming['Use Case']).filter(function (t) { return lists['Use Case'].indexOf(t) < 0; });
+      if (bad.length) throw new Error('Use Case "' + bad.join(', ') + '" is not in the list. Pick from the list.');
+    }
 
     const row = headers.map(function (h) { return in_(h, merged[h]); });
     if (rowIndex > 0) {
@@ -417,6 +427,7 @@ function logChanges_(user, id, before, after, headers, isNew) {
 }
 
 // ------------------------------------------------------------------ helpers
+function splitTags_(v) { return String(v || '').split(/\s*,\s*/).filter(function (t) { return t; }); }
 function sheet_(key) {
   const sh = SpreadsheetApp.getActive().getSheetByName(SHEETS[key].name);
   if (!sh) throw new Error('Tab "' + SHEETS[key].name + '" not found');
@@ -530,4 +541,78 @@ function setup() {
   team.showSheet();
   ss.setActiveSheet(team);
   Logger.log('Setup done. Open the "Team" tab and add each person\'s Google email in column A.');
+}
+
+// ------------------------------------------------------------------ one-time: unify old use cases
+// Keyword rules that turn old free-text use cases into values from LISTS['Use Case'].
+const USE_CASE_RULES = [
+  ['AML', /\baml\b|anti.?money|money launder|go ?aml|transa?c?tion monit|\btm\b|threshold ?tun|ale?r?t adjud|smart investigation|swift ?investig|swiftmx/],
+  ['Fraud (SFD)', /sfd|fraud|fruad|signature|document authenticity|facial recog/],
+  ['Sanctions & Screening', /sanction|screening/],
+  ['CDD/KYC', /\bcdd\b|\bsdd\b|kyc|due diligence/],
+  ['FATCA/CRS', /fatca|\bcrs\b/],
+  ['FCA', /\bfca\b|fcra/],
+  ['TBML / Trade Finance', /tbml|trade ?(finance|based)|\bucp\b|traedname|tradename/],
+  ['Case Management', /case ?management|case narration/],
+  ['Credit & Risk', /credit|risk|ifrs|scoring|\bgcm\b|decisioning/],
+  ['GRC', /\bgrc/],
+  ['AI / GenAI', /\bai\b|genai|gen ai|\bllm|\brag\b|chatbot|chat ?with|\bagent|multiagent|copilot|assistant|vectara|anthro|summari[sz]/],
+  ['Analytics & ML', /\bml\b|machine learning|datarobot|churn|forecast|analytics|data ?science|optimi[sz]ation|research/],
+  ['BI & Visualisation', /dashboard|visuali[sz]|tableau|power ?bi|qlik|\bva\b|report/],
+  ['Data Governance', /govern|goverenance|ataccama|data quality|catalog/],
+  ['Data Platform', /data ?(platform|lake|warehouse)|lakehouse|\bedw\b|cloudera|databricks|snowflake|kafka|confluent|\bcdp\b|\betl\b|stream|parquet|data mapping|informatica|cloud/],
+  ['Modernisation & Upgrade', /moderni|upgrade|migrat|environment setup|linux/],
+  ['Automation', /automat|\bmom\b|outsystems|portal|regist(e)?ration/],
+  ['Healthcare', /health|patient|clinic|diabet|kidney|kideny|cancer|emergen|hospital/],
+];
+
+/**
+ * Run once from the Apps Script editor (select unifyUseCases, click Run).
+ * - Old use cases are matched to the list, e.g. "aml SFD" becomes "AML, Fraud (SFD)".
+ * - The old text is added to Notes ("Old use case: ...") and to the History tab, so nothing is lost.
+ * - Values it cannot match are left as they are; the app lists them under Missing info
+ *   ("Use Case not from the list") so someone can pick the right ones.
+ * Safe to run again: values already from the list are skipped.
+ */
+function unifyUseCases() {
+  const list = LISTS['Use Case'];
+  const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
+  const now = new Date();
+  const log = [];
+  let changed = 0, left = 0;
+  ['pocs', 'presales'].forEach(function (key) {
+    const sh = sheet_(key);
+    const values = sh.getDataRange().getValues();
+    const h = values[0];
+    const cUse = h.indexOf('Use Case'), cNotes = h.indexOf('Notes');
+    if (cUse < 0) return;
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i];
+      const old = String(row[cUse] || '').trim();
+      if (!row[0] || !old) continue;
+      if (splitTags_(old).every(function (t) { return list.indexOf(t) >= 0; })) continue;
+      const text = old.toLowerCase();
+      const tags = USE_CASE_RULES.filter(function (r) { return r[1].test(text); }).map(function (r) { return r[0]; });
+      if (!tags.length) { left++; continue; }
+      const now_ = tags.join(', ');
+      row[cUse] = now_;
+      log.push([now, row[0], 'Use case cleanup', 'Use Case', old, now_]);
+      if (cNotes >= 0) {
+        const n = String(row[cNotes] || '');
+        if (n.indexOf('Old use case:') < 0) {
+          const nn = (n ? n + '\n' : '') + 'Old use case: ' + old;
+          log.push([now, row[0], 'Use case cleanup', 'Notes', n, nn]);
+          row[cNotes] = nn;
+        }
+      }
+      changed++;
+    }
+    // write back only the two columns, so dates and other cells are untouched
+    if (values.length > 1) {
+      sh.getRange(2, cUse + 1, values.length - 1, 1).setValues(values.slice(1).map(function (r) { return [r[cUse]]; }));
+      if (cNotes >= 0) sh.getRange(2, cNotes + 1, values.length - 1, 1).setValues(values.slice(1).map(function (r) { return [r[cNotes]]; }));
+    }
+  });
+  if (log.length) hist.getRange(hist.getLastRow() + 1, 1, log.length, 6).setValues(log);
+  Logger.log('Updated ' + changed + ' records. ' + left + ' could not be matched: they show in the app under Missing info as "Use Case not from the list".');
 }
