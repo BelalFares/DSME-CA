@@ -44,9 +44,11 @@ const DATE_FIELDS = ['Kickoff Date', 'Expected Date', 'Actual Date', 'Next Actio
 
 // ------------------------------------------------------------------ entry point
 function doPost(e) {
+  let user = null, req = {};
   try {
-    const req = JSON.parse(e.postData.contents);
-    const user = authenticate_(req.token);
+    req = JSON.parse(e.postData.contents);
+    REQ_ = { session: String(req.session || ''), device: String(req.device || ''), page: String(req.page || '') };
+    user = authenticate_(req.token);
     let result;
     switch (req.action) {
       case 'bootstrap': result = bootstrap_(user); break;
@@ -59,13 +61,26 @@ function doPost(e) {
       case 'dailyList':   result = dailyList_(user, req.days); break;
       case 'dailySave':   result = dailySave_(user, req.entry || {}); break;
       case 'dailyDelete': result = dailyDelete_(user, req.id); break;
+      case 'unifyUseCases': requireAdmin_(user); result = unifyUseCases_(user); break;
+      case 'log':         result = logEvents_(user, req.events); break;
       default: throw new Error('Unknown action');
     }
     return json_({ ok: true, data: result });
   } catch (err) {
+    // a signed-in person's failed action is logged too, with the reason
+    if (user && req.action !== 'log') {
+      const target = (req.record && req.record.ID) || req.id || req.key || '';
+      const what = (FAILED_LABELS[req.action] || req.action) + (req.sheet && SHEETS[req.sheet] ? ' (' + SHEETS[req.sheet].name + ')' : '');
+      activity_([activityRow_(user, 'Failed: ' + what, target, String(err.message || err))], false);
+    }
     return json_({ ok: false, error: String(err.message || err), auth: !!err.auth });
   }
 }
+const FAILED_LABELS = {
+  save: 'save record', history: 'load history', team: 'load team', teamAdd: 'add team member',
+  teamRemove: 'remove team member', teamRole: 'change role', dailyList: 'load daily updates',
+  dailySave: 'save daily update', dailyDelete: 'delete daily update', unifyUseCases: 'match old use cases',
+};
 
 function doGet() {
   return json_({ ok: true, data: 'Customer Advisory Monitoring Unit API is running' });
@@ -92,7 +107,10 @@ function authenticate_(token) {
     cache.put(key, email, Math.max(1, Math.min(secondsLeft, 3000)));
   }
   const member = team_().find(function (m) { return m.email === email; });
-  if (!member) throw authError_('Your account (' + email + ') is not on the team list. Ask Tasneem to add you.');
+  if (!member) {
+    activity_([activityRow_({ name: '(not on team)', email: email }, 'Sign-in refused', '', 'This Google account is not on the team list')], false);
+    throw authError_('Your account (' + email + ') is not on the team list. Ask Tasneem to add you.');
+  }
   return member;
 }
 
@@ -148,6 +166,8 @@ function teamAdd_(user, person) {
       sh.appendRow([email, name, role]);
     }
     logTeam_(user, '(added)', '', email + ' · ' + name + ' · ' + role);
+    activity_([activityRow_(user, 'Added team member', '', name + ' <' + email + '> as ' + role +
+      (sameName ? ' (filled in the email on the existing row for ' + sameName.name + ')' : ''))], true);
     return teamView_();
   } finally {
     lock.releaseLock();
@@ -166,6 +186,7 @@ function teamRemove_(user, key) {
     if (isAdmin_(p) && rows.filter(isAdmin_).length <= 1) throw new Error('You cannot remove the last admin.');
     SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET).deleteRow(p.row);
     logTeam_(user, '(removed)', p.email + ' · ' + p.name + ' · ' + p.role, '');
+    activity_([activityRow_(user, 'Removed team member', '', p.name + (p.email ? ' <' + p.email + '>' : ' (no email)') + ', was ' + p.role)], true);
     return teamView_();
   } finally {
     lock.releaseLock();
@@ -186,6 +207,7 @@ function teamRole_(user, key, role) {
     if (isAdmin_(p) && role !== 'Admin' && rows.filter(isAdmin_).length <= 1) throw new Error('You cannot remove the last admin.');
     SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET).getRange(p.row, 3).setValue(role);
     logTeam_(user, '(role changed) ' + (p.email || p.name), p.role, role);
+    activity_([activityRow_(user, 'Changed role', '', p.name + (p.email ? ' <' + p.email + '>' : '') + ': role moved from ' + p.role + ' to ' + role)], true);
     return teamView_();
   } finally {
     lock.releaseLock();
@@ -248,13 +270,14 @@ function dailyList_(user, days) {
     .sort(function (a, b) { return a.Date === b.Date ? String(b.Updated).localeCompare(String(a.Updated)) : (a.Date < b.Date ? 1 : -1); })
     .map(publicDaily_);
   // people who can see others also get "who has not posted today"
+  const seesOthers = DAILY_VISIBILITY === 'everyone' || (DAILY_VISIBILITY === 'admins' && isAdmin_(user));
   let missingToday = [];
-  if (DAILY_VISIBILITY === 'everyone' || (DAILY_VISIBILITY === 'admins' && isAdmin_(user))) {
+  if (seesOthers) {
     const posted = rows.filter(function (e) { return e.Date === today; }).map(function (e) { return e.Email; });
     missingToday = teamRows_().filter(function (p) { return p.email && posted.indexOf(p.email) < 0; })
       .map(function (p) { return p.name; });
   }
-  return { entries: entries, today: today, visibility: DAILY_VISIBILITY, seesOthers: missingToday.length > 0 || DAILY_VISIBILITY === 'everyone' || (DAILY_VISIBILITY === 'admins' && isAdmin_(user)), missingToday: missingToday };
+  return { entries: entries, today: today, seesOthers: seesOthers, missingToday: missingToday };
 }
 
 function dailySave_(user, input) {
@@ -279,12 +302,20 @@ function dailySave_(user, input) {
     if (mine) {
       id = mine.ID;
       sh.getRange(mine.row, 3, 1, 6).setValues([[user.name, user.email, plan, done, blockers, now]]);
-      logChanges_(user, id, { Plan: mine.Plan, Done: mine.Done, 'Blockers / Notes': mine.Blockers },
-                  { Plan: plan, Done: done, 'Blockers / Notes': blockers }, ['Plan', 'Done', 'Blockers / Notes'], false);
+      const before = { Plan: mine.Plan, Done: mine.Done, 'Blockers / Notes': mine.Blockers };
+      const after = { Plan: plan, Done: done, 'Blockers / Notes': blockers };
+      const fields = ['Plan', 'Done', 'Blockers / Notes'];
+      logChanges_(user, id, before, after, fields, false);
+      const changed = fields.filter(function (k) { return String(before[k] || '') !== after[k]; });
+      activity_([activityRow_(user, 'Edited daily update', id, 'Update for ' + date + ': ' +
+        (changed.length ? changed.map(function (k) { return change_(k, before[k], after[k]); }).join('; ') : 'saved with no changes'))], true);
     } else {
       id = nextId_(sh.getDataRange().getValues(), 'DAY-');
       sh.appendRow([id, dateVal, user.name, user.email, plan, done, blockers, now]);
       logChanges_(user, id, {}, {}, [], true);
+      activity_([activityRow_(user, 'Posted daily update', id, 'Update for ' + date + '. ' +
+        [['Plan', plan], ['Done', done], ['Blockers / Notes', blockers]].filter(function (x) { return x[1]; })
+          .map(function (x) { return x[0] + ': "' + short_(x[1]) + '"'; }).join('; '))], true);
     }
     const saved = dailyRows_().find(function (e) { return e.ID === id; });
     return { entry: publicDaily_(saved) };
@@ -303,6 +334,9 @@ function dailyDelete_(user, id) {
     dailySheet_().deleteRow(e.row);
     const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
     if (hist) hist.appendRow([new Date(), id, user.name, '(deleted)', e.Date, '']);
+    activity_([activityRow_(user, 'Deleted daily update', id, 'Update for ' + e.Date + ' deleted. It said: ' +
+      [['Plan', e.Plan], ['Done', e.Done], ['Blockers / Notes', e.Blockers]].filter(function (x) { return x[1]; })
+        .map(function (x) { return x[0] + ': "' + short_(x[1]) + '"'; }).join('; '))], true);
     return { deleted: id };
   } finally {
     lock.releaseLock();
@@ -385,6 +419,7 @@ function save_(user, key, incoming) {
       sh.appendRow(row);
     }
     logChanges_(user, merged.ID, current, merged, headers, rowIndex < 1);
+    activity_([activityRow_.apply(null, [user].concat(recordActivity_(key, current, merged, headers, rowIndex < 1)))], true);
     return { record: readRow_(sh, merged.ID, headers) };
   } finally {
     lock.releaseLock();
@@ -424,6 +459,104 @@ function logChanges_(user, id, before, after, headers, isNew) {
     if (!isNew && a !== b) rows.push([now, id, user.name, h, a, b]);
   });
   if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, 6).setValues(rows);
+}
+
+// ------------------------------------------------------------------ activity log
+// Every action in the web app, one row each: when (to the second), who, what, on which record,
+// and the full details (old -> new values, filters used, search words, ...).
+// Changes are logged here by the server; page visits, filters, searches, opened records and
+// exports are sent by the app in small batches (action 'log').
+const ACTIVITY_SHEET = 'Activity Log';
+const ACTIVITY_HEADERS = ['When', 'Person', 'Email', 'Action', 'Record', 'Details', 'Page', 'Device', 'Session'];
+const ACTIVITY_MAX_BATCH = 50;
+let REQ_ = { session: '', device: '', page: '' }; // filled by doPost for each request
+
+function activitySheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName(ACTIVITY_SHEET);
+  if (!sh) { // created automatically the first time; no setup step needed
+    sh = ss.insertSheet(ACTIVITY_SHEET, ss.getNumSheets());
+    sh.appendRow(ACTIVITY_HEADERS);
+    sh.getRange(1, 1, 1, ACTIVITY_HEADERS.length).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+    sh.setColumnWidth(1, 150); sh.setColumnWidth(4, 190); sh.setColumnWidth(6, 560);
+  }
+  return sh;
+}
+
+function activityRow_(user, action, record, details, when) {
+  return [when || new Date(), cell_(user.name, 80), cell_(user.email, 120), cell_(action, 100), cell_(record, 40),
+          cell_(details, 5000), cell_(REQ_.page, 40), cell_(REQ_.device, 60), cell_(REQ_.session, 20)];
+}
+
+/** Writes rows to the Activity Log. locked = the caller already holds the script lock. Never throws. */
+function activity_(rows, locked) {
+  if (!rows.length) return;
+  const lock = LockService.getScriptLock();
+  try {
+    if (!locked) lock.waitLock(10000);
+    const sh = activitySheet_();
+    sh.getRange(sh.getLastRow() + 1, 1, rows.length, ACTIVITY_HEADERS.length).setValues(rows);
+  } catch (err) {
+    Logger.log('Activity log not written: ' + err); // the log must never block the real action
+  } finally {
+    if (!locked) lock.releaseLock();
+  }
+}
+
+/** events sent by the app: [{ t: ISO time, a: action, x: record, d: details, p: page }] */
+function logEvents_(user, events) {
+  if (!Array.isArray(events)) return { logged: 0 };
+  const now = Date.now();
+  const rows = events.slice(0, ACTIVITY_MAX_BATCH).filter(function (e) { return e && e.a; }).map(function (e) {
+    const t = new Date(e.t);
+    // trust the browser's time (events are sent in batches) only if it is plausible
+    const ok = !isNaN(t.getTime()) && t.getTime() <= now + 5 * 60000 && t.getTime() >= now - 24 * 3600000;
+    REQ_.page = String(e.p || '');
+    return activityRow_(user, e.a, e.x, e.d, ok ? t : new Date());
+  });
+  activity_(rows, false);
+  return { logged: rows.length };
+}
+
+/** [action, record, details] for a created or edited record, in plain words */
+function recordActivity_(key, before, after, headers, isNew) {
+  const name = after.Account || after.Title;
+  const label = SHEETS[key].name + ' record ' + after.ID + (name ? ' (' + name + ')' : '');
+  if (isNew) {
+    const filled = headers.filter(function (h) { return h !== 'ID' && after[h] !== '' && after[h] != null; })
+      .map(function (h) { return h + ': ' + short_(after[h]); });
+    return ['Created record', after.ID, 'Created ' + label + '. ' + filled.join('; ')];
+  }
+  const changed = headers.filter(function (h) { return str_(before[h]) !== str_(after[h]); });
+  const only = function (list) { return changed.length > 0 && changed.every(function (h) { return list.indexOf(h) >= 0; }); };
+  const action = only(['Owner']) ? (after.Owner ? 'Assigned owner' : 'Removed owner')
+    : only(['Status', 'Actual Date', 'Completed Date']) && changed.indexOf('Status') >= 0 ? 'Moved status'
+    : only(['Outcome']) ? 'Recorded outcome'
+    : 'Edited record';
+  return [action, after.ID, label + ': ' + (changed.length
+    ? changed.map(function (h) { return change_(h, before[h], after[h]); }).join('; ')
+    : 'saved with no changes')];
+}
+
+/** one field change in plain words */
+function change_(field, from, to) {
+  const f = short_(from), t = short_(to);
+  if (field === 'Owner') return t ? 'Assigned to ' + t + ' (was ' + (f || 'unassigned') + ')' : 'Owner removed (was ' + f + ')';
+  if (field === 'Status') return 'Status moved from ' + (f || 'not set') + ' to ' + (t || 'not set');
+  if (!f) return field + ' set to "' + t + '"';
+  if (!t) return field + ' cleared (was "' + f + '")';
+  return field + ' changed from "' + f + '" to "' + t + '"';
+}
+
+function str_(v) { return v == null ? '' : String(v); }
+function short_(v) { const s = str_(v).replace(/\s+/g, ' ').trim(); return s.length > 400 ? s.slice(0, 399) + '…' : s; }
+/** text for a log cell: length-capped, and never read by Sheets as a formula */
+function cell_(v, max) {
+  let s = str_(v);
+  if (s.length > max) s = s.slice(0, max - 1) + '…';
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
 }
 
 // ------------------------------------------------------------------ helpers
@@ -567,7 +700,8 @@ const USE_CASE_RULES = [
 ];
 
 /**
- * Run once from the Apps Script editor (select unifyUseCases, click Run).
+ * Admins run it from the app (Missing info > "Match old use cases"), or from the editor
+ * (select unifyUseCases, click Run).
  * - Old use cases are matched to the list, e.g. "aml SFD" becomes "AML, Fraud (SFD)".
  * - The old text is added to Notes ("Old use case: ...") and to the History tab, so nothing is lost.
  * - Values it cannot match are left as they are; the app lists them under Missing info
@@ -575,6 +709,22 @@ const USE_CASE_RULES = [
  * Safe to run again: values already from the list are skipped.
  */
 function unifyUseCases() {
+  const r = unifyUseCases_({ name: 'Use case cleanup (Apps Script editor)', email: Session.getEffectiveUser().getEmail() });
+  Logger.log('Updated ' + r.changed + ' records. ' + r.left + ' could not be matched: they show in the app under Missing info as "Use Case not from the list".');
+}
+
+function unifyUseCases_(user) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const r = unifyUseCasesRun_(user.name);
+    activity_([activityRow_(user, 'Matched old use cases', '', r.changed + ' records changed to values from the list (old text kept in Notes and History); ' +
+      r.left + ' could not be matched and are left to pick by hand')], true);
+    return r;
+  } finally { lock.releaseLock(); }
+}
+
+function unifyUseCasesRun_(by) {
   const list = LISTS['Use Case'];
   const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
   const now = new Date();
@@ -596,12 +746,12 @@ function unifyUseCases() {
       if (!tags.length) { left++; continue; }
       const now_ = tags.join(', ');
       row[cUse] = now_;
-      log.push([now, row[0], 'Use case cleanup', 'Use Case', old, now_]);
+      log.push([now, row[0], by, 'Use Case', old, now_]);
       if (cNotes >= 0) {
         const n = String(row[cNotes] || '');
         if (n.indexOf('Old use case:') < 0) {
           const nn = (n ? n + '\n' : '') + 'Old use case: ' + old;
-          log.push([now, row[0], 'Use case cleanup', 'Notes', n, nn]);
+          log.push([now, row[0], by, 'Notes', n, nn]);
           row[cNotes] = nn;
         }
       }
@@ -613,6 +763,6 @@ function unifyUseCases() {
       if (cNotes >= 0) sh.getRange(2, cNotes + 1, values.length - 1, 1).setValues(values.slice(1).map(function (r) { return [r[cNotes]]; }));
     }
   });
-  if (log.length) hist.getRange(hist.getLastRow() + 1, 1, log.length, 6).setValues(log);
-  Logger.log('Updated ' + changed + ' records. ' + left + ' could not be matched: they show in the app under Missing info as "Use Case not from the list".');
+  if (log.length && hist) hist.getRange(hist.getLastRow() + 1, 1, log.length, 6).setValues(log);
+  return { changed: changed, left: left };
 }

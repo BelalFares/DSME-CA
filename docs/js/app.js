@@ -22,7 +22,6 @@
     moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
     monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
-    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
     info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
@@ -40,7 +39,6 @@
     down: '<path d="m6 9 6 6 6-6"/>',
     pencil: '<path d="M21.17 6.81a1 1 0 0 0-3.98-3.98L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
     users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
-    flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
   };
   const icon = n => `<span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg></span>`;
   const hydrateIcons = (root = document) => $$('[data-icon]', root).forEach(el => { el.outerHTML = icon(el.dataset.icon); });
@@ -96,6 +94,7 @@
   const LIST_FOR = { Kind: 'Request Kind' };
   const NAMES = { pocs: 'PoCs & Demos', presales: 'Presales' };
   const SINGULAR = { pocs: 'PoC / Demo', presales: 'Presales request' };
+  const PAGE_NAMES = { dashboard: 'Overview', pocs: 'PoCs & Demos', presales: 'Presales', daily: 'Daily updates', missing: 'Missing info', team: 'Team' };
 
   // ------------------------------------------------------------ state
   const DEFAULT_PERIOD = '30';
@@ -158,11 +157,51 @@
     const res = await fetch(CFG.API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // simple request: no CORS preflight
-      body: JSON.stringify(Object.assign({ action, token: S.token }, payload)),
+      body: JSON.stringify(Object.assign({ action, token: S.token, session: SESSION, device: DEVICE, page: PAGE_NAMES[S.view] || S.view }, payload)),
     });
     const body = await res.json();
     if (!body.ok) { if (body.auth) signOut(body.error); throw new Error(body.error); }
     return body.data;
+  }
+
+  // ------------------------------------------------------------ activity log
+  // Everything people do in the app goes to the "Activity Log" tab of the sheet: when, who, where and exactly what.
+  // The server logs every change itself (saves, team, daily updates); this sends the rest
+  // (pages, filters, searches, opened records, exports) in small batches.
+  const SESSION = Math.random().toString(36).slice(2, 10); // one id per open tab, to follow a visit from start to end
+  const DEVICE = (() => {
+    const u = navigator.userAgent;
+    const b = /Edg\//.test(u) ? 'Edge' : /OPR\//.test(u) ? 'Opera' : /Firefox\/|FxiOS/.test(u) ? 'Firefox' : /Chrome\/|CriOS/.test(u) ? 'Chrome' : /Safari\//.test(u) ? 'Safari' : 'Browser';
+    const o = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac OS X/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'other';
+    return `${b} on ${o}`;
+  })();
+  let LOGQ = [];
+  let logTimer = null;
+
+  function track(action, details, record) {
+    if (!S.token || !S.me) return;
+    LOGQ.push({ t: new Date().toISOString(), a: action, d: String(details || '').slice(0, 1500), x: record || '', p: PAGE_NAMES[S.view] || S.view });
+    clearTimeout(logTimer);
+    if (LOGQ.length >= 20) flushLog(); else logTimer = setTimeout(flushLog, 4000);
+  }
+  function flushLog() {
+    clearTimeout(logTimer);
+    if (!LOGQ.length || !S.token || !CONFIGURED) return;
+    const events = LOGQ.splice(0, LOGQ.length);
+    // keepalive: the request still goes out when the tab is being closed
+    fetch(CFG.API_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'log', token: S.token, session: SESSION, device: DEVICE, events }) })
+      .catch(() => { LOGQ = events.concat(LOGQ).slice(-200); }); // offline: keep them for the next send
+  }
+  // search words are logged once the person stops typing
+  const logSearch = debounce((where, q) => { if (q.trim()) track('Searched', `${where}: "${q.trim()}"`); }, 1500);
+  const optText = sel => (sel.selectedOptions[0] || {}).text || sel.value;
+  function describeFilters(f) {
+    const extra = { _mine: 'Only mine', _missing: 'Has gaps' };
+    return Object.keys(f || {}).filter(k => f[k]).map(k =>
+      k === '_q' ? `search "${f[k]}"`
+      : QUICK[k] || extra[k] || `${k === 'sev' ? 'Importance' : k === 'tab' ? 'Section' : k}: ${f[k] === '_blank' ? 'not set' : k === 'tab' ? NAMES[f[k]] : f[k]}`
+    ).join(', ');
   }
 
   // ------------------------------------------------------------ auth
@@ -179,13 +218,14 @@
     const init = () => {
       if (!window.google || !google.accounts) return setTimeout(init, 200);
       google.accounts.id.initialize({ client_id: CFG.GOOGLE_CLIENT_ID, auto_select: true,
-        callback: r => { S.token = r.credential; store('ca_token', r.credential, true); start(); } });
+        callback: r => { S.token = r.credential; store('ca_token', r.credential, true); start('Signed in with Google'); } });
       google.accounts.id.renderButton($('#google-btn'), { theme: 'outline', size: 'large', shape: 'rectangular', text: 'signin_with', width: 296 });
       google.accounts.id.prompt();
     };
     init();
   }
   function signOut(msg) {
+    if (!msg && S.token && S.me) { track('Signed out', `${S.me.name} clicked Sign out`); flushLog(); }
     S.token = null;
     store('ca_token', null, true);
     if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
@@ -197,7 +237,7 @@
   function read(k, session) { try { return (session ? sessionStorage : localStorage).getItem(k); } catch (e) { return null; } }
 
   // ------------------------------------------------------------ boot
-  async function start() {
+  async function start(how) {
     $('#login').classList.add('hidden');
     loading(true);
     try {
@@ -214,6 +254,7 @@
       S.view = viewFromHash() || (views().includes(saved) ? saved : S.view);
       history.replaceState(null, '', '#' + S.view);
       render();
+      track(how || 'Signed in', `${S.me.role || 'Member'} · landed on ${PAGE_NAMES[S.view]}`);
     } catch (e) {
       showLogin(e.message);
     } finally { loading(false); }
@@ -235,9 +276,12 @@
       const v = viewFromHash() || 'dashboard';
       if (v !== S.view) go(v, null, true);
     });
+    // send pending activity before the tab is hidden or closed
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushLog(); });
+    window.addEventListener('pagehide', flushLog);
     hydrateIcons();
-    $$('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.view)));
-    $('#brand-link').addEventListener('click', e => { e.preventDefault(); go('dashboard'); });
+    $$('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.view, null, false, 'main menu')));
+    $('#brand-link').addEventListener('click', e => { e.preventDefault(); go('dashboard', null, false, 'logo'); });
     $('#signout').addEventListener('click', () => signOut());
     $('#drawer-close').addEventListener('click', closeDrawer);
     $('#form-cancel').addEventListener('click', closeDrawer);
@@ -249,7 +293,7 @@
     paintTheme();
     if (!CONFIGURED) { showLogin('The app is not connected yet. Please contact the app administrator.'); return; }
     const t = read('ca_token', true);
-    if (t && tokenValid(t)) { S.token = t; start(); } else showLogin();
+    if (t && tokenValid(t)) { S.token = t; start('Reopened the app (still signed in)'); } else showLogin();
   }
 
   // theme switch: Light / System / Dark
@@ -258,6 +302,7 @@
     if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
     store('ca_theme', t === 'system' ? null : t);
     paintTheme();
+    track('Changed theme', { light: 'Light', dark: 'Dark', system: 'System (match device)' }[t]);
     if (S.view === 'dashboard') drawCharts();
   }
   function paintTheme() {
@@ -288,13 +333,17 @@
   const views = () => ['dashboard', 'pocs', 'presales', 'daily', 'missing'].concat(S.admin ? ['team'] : []);
   const viewFromHash = () => { const h = location.hash.slice(1); return views().includes(h) ? h : null; };
 
-  function go(view, filters, fromHistory) {
+  function go(view, filters, fromHistory, via) {
     if (!fromHistory && location.hash !== '#' + view) history.pushState(null, '', '#' + view);
+    const from = PAGE_NAMES[S.view];
     S.view = view;
     store('ca_view', view);
     if (filters) S.f[view] = filters;
     render();
     window.scrollTo(0, 0);
+    const fd = filters ? describeFilters(filters) : '';
+    const origin = via && via.startsWith(from) ? via : [from, via || (fromHistory ? 'browser Back/Forward' : '')].filter(Boolean).join(', ');
+    track('Opened page', `${PAGE_NAMES[view]} (from ${origin})${fd ? ' · filters: ' + fd : ''}`);
   }
 
   function render() {
@@ -531,7 +580,7 @@
           <button class="btn primary" id="new-poc">${icon('plus')}${D.tab === 'pre' ? 'New request' : 'New PoC / Demo'}</button>
         </div>
       </div>
-      <div class="dash ${D.tab === 'pre' ? 'is-pre' : ''}">${D.tab === 'pre' ? presalesView : engagementsView}</div>`;
+      <div class="dash">${D.tab === 'pre' ? presalesView : engagementsView}</div>`;
 
     bindDashboard();
     drawCharts();
@@ -539,20 +588,27 @@
 
   function bindDashboard() {
     const v = $('#view');
-    $$('[data-period]', v).forEach(b => b.onclick = () => { S.dash.period = b.dataset.period; renderDashboard(); });
-    $$('[data-dtab]', v).forEach(b => b.onclick = () => { S.dash.tab = b.dataset.dtab; renderDashboard(); });
-    $$('[data-chart]', v).forEach(b => b.onclick = () => { S.dash.chart = b.dataset.chart; renderDashboard(); });
-    $('#d-owner').onchange = e => { S.dash.owner = e.target.value; renderDashboard(); };
-    $('#d-region').onchange = e => { S.dash.region = e.target.value; renderDashboard(); };
-    if ($('#d-reset')) $('#d-reset').onclick = () => { Object.assign(S.dash, { period: DEFAULT_PERIOD, owner: '', region: '' }); renderDashboard(); };
-    $('#new-poc').onclick = () => openDrawer(S.dash.tab === 'pre' ? 'presales' : 'pocs', null);
+    const txt = el => (el ? el.textContent : '').replace(/\s+/g, ' ').trim();
+    const cardTitle = el => txt(el.closest('.card') && el.closest('.card').querySelector('h3'));
+    $$('[data-period]', v).forEach(b => b.onclick = () => { S.dash.period = b.dataset.period; track('Changed overview period', txt(b)); renderDashboard(); });
+    $$('[data-dtab]', v).forEach(b => b.onclick = () => { S.dash.tab = b.dataset.dtab; track('Switched overview section', txt(b)); renderDashboard(); });
+    $$('[data-chart]', v).forEach(b => b.onclick = () => { S.dash.chart = b.dataset.chart; track('Switched chart', `${cardTitle(b)}: ${txt(b)}`); renderDashboard(); });
+    $('#d-owner').onchange = e => { S.dash.owner = e.target.value; track('Filtered overview', 'Owner: ' + optText(e.target)); renderDashboard(); };
+    $('#d-region').onchange = e => { S.dash.region = e.target.value; track('Filtered overview', 'Region: ' + optText(e.target)); renderDashboard(); };
+    if ($('#d-reset')) $('#d-reset').onclick = () => { Object.assign(S.dash, { period: DEFAULT_PERIOD, owner: '', region: '' }); track('Reset overview filters', 'Back to 30 days, whole team, all regions'); renderDashboard(); };
+    $('#new-poc').onclick = () => openDrawer(S.dash.tab === 'pre' ? 'presales' : 'pocs', null, 'Overview');
     $$('[data-go]', v).forEach(el => {
-      const fire = () => go(el.dataset.go, JSON.parse(el.dataset.f));
+      // what was clicked, e.g. "Overview · Pipeline mix › Active" or "Overview · Overdue now"
+      const what = () => {
+        const name = el.dataset.tipTitle || txt(el.querySelector('.label, .mrow-name, .who, span')) || txt(el);
+        return 'Overview' + (el.closest('.dcard') ? ' · ' + cardTitle(el) + ' › ' : ' · ') + name;
+      };
+      const fire = () => go(el.dataset.go, JSON.parse(el.dataset.f), false, what());
       el.addEventListener('click', fire);
       el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fire(); } });
     });
     $$('[data-open]', v).forEach(el => {
-      const fire = () => { const [k, id] = el.dataset.open.split('|'); openDrawer(k, S[k].find(r => r.ID === id)); };
+      const fire = () => { const [k, id] = el.dataset.open.split('|'); openDrawer(k, S[k].find(r => r.ID === id), 'Overview · ' + cardTitle(el)); };
       el.addEventListener('click', fire);
       el.addEventListener('keydown', e => { if (e.key === 'Enter') fire(); });
     });
@@ -563,6 +619,7 @@
       c.querySelector('.chart-view').classList.toggle('hidden', showTable);
       b.innerHTML = showTable ? icon('chart') + 'Chart' : icon('table') + 'Table';
       b.setAttribute('aria-pressed', showTable);
+      track('Switched chart / table', `${cardTitle(b)}: showing ${showTable ? 'table' : 'chart'}`);
       if (!showTable) drawCharts();
     });
     $$('.segbar > div, .hbar', v).forEach(el => {
@@ -598,7 +655,7 @@
     const b = band(score);
     const color = b.cls === 'na' ? 'var(--ink-3)' : `var(--${b.cls})`;
     const go = { delivery: ['pocs', { _overdue: 1 }], data: ['missing', {}], outcomes: ['pocs', { _noOutcome: 1 }], conversion: ['pocs', { _decided: 1 }] }[key];
-    return `<div class="mrow" role="button" tabindex="0" data-go="${go[0]}" data-f='${escAttr(JSON.stringify(go[1]))}' title="${esc(help)}. Click to see the records.">
+    return `<div class="mrow" role="button" tabindex="0" data-go="${go[0]}" data-f='${esc(JSON.stringify(go[1]))}' title="${esc(help)}. Click to see the records.">
       <div class="mrow-top"><span class="mrow-name">${esc(name)}</span><span class="mrow-val">${score == null ? '–' : Math.round(score)}</span></div>
       <div class="meter-bar" style="background:color-mix(in srgb, ${color} 16%, var(--surface))"><span style="width:${score == null ? 0 : Math.max(2, score)}%;background:${color}"></span></div>
       <div class="mrow-foot"><span>${esc(foot)}</span><span class="state sm ${b.cls}">${icon(b.icon)}${b.label}</span></div>
@@ -616,7 +673,7 @@
       const d = value - prevVal;
       delta = deltaHtml(d, upGood, `${d > 0 ? '+' : ''}${Math.round(100 * d / prevVal)}%`, `${prevLabel}: ${prevVal}`);
     }
-    return `<div class="card tile ${opt.bad ? 'is-bad' : ''}" role="button" tabindex="0" data-go="${opt.view || 'pocs'}" data-f='${escAttr(JSON.stringify(opt.f || {}))}'>
+    return `<div class="card tile" role="button" tabindex="0" data-go="${opt.view || 'pocs'}" data-f='${esc(JSON.stringify(opt.f || {}))}'>
       <div class="label">${esc(label)}</div>
       <div class="row"><div class="value" ${opt.bad ? 'style="color:var(--critical-ink)"' : ''}>${typeof value === 'number' ? value.toLocaleString() : value}</div>${spark ? sparkSvg(spark) : ''}</div>
       <div class="foot">${delta}${delta ? ' ' : ''}${esc(foot)}</div>
@@ -644,10 +701,10 @@
       const share = 100 * p.n / total;
       const label = share >= 9 ? Math.round(share) + '%' : '';
       const dark = p.color === 'var(--s-none)';
-      return `<div class="${dark ? 'dark-text' : ''}" style="flex:${p.n} 1 0;background:${p.color}" data-go="${view}" data-f='${escAttr(JSON.stringify(Object.assign({}, base, p.filt)))}' role="button" tabindex="0"
-        aria-label="${esc(p.name)}: ${p.n} (${Math.round(share)}%)" data-tip-title="${esc(p.name)}" data-tip-rows='${escAttr(JSON.stringify([{ c: p.color, l: 'Records', v: p.n }, { l: 'Share', v: Math.round(share) + '%' }]))}'>${label}</div>`;
+      return `<div class="${dark ? 'dark-text' : ''}" style="flex:${p.n} 1 0;background:${p.color}" data-go="${view}" data-f='${esc(JSON.stringify(Object.assign({}, base, p.filt)))}' role="button" tabindex="0"
+        aria-label="${esc(p.name)}: ${p.n} (${Math.round(share)}%)" data-tip-title="${esc(p.name)}" data-tip-rows='${esc(JSON.stringify([{ c: p.color, l: 'Records', v: p.n }, { l: 'Share', v: Math.round(share) + '%' }]))}'>${label}</div>`;
     }).join('');
-    const list = parts.map(p => `<button data-go="${view}" data-f='${escAttr(JSON.stringify(Object.assign({}, base, p.filt)))}'><i style="background:${p.color}"></i><span>${esc(p.name)}</span><span class="n">${p.n}</span><span class="p">${Math.round(100 * p.n / total)}%</span></button>`).join('');
+    const list = parts.map(p => `<button data-go="${view}" data-f='${esc(JSON.stringify(Object.assign({}, base, p.filt)))}'><i style="background:${p.color}"></i><span>${esc(p.name)}</span><span class="n">${p.n}</span><span class="p">${Math.round(100 * p.n / total)}%</span></button>`).join('');
     return `<div class="segbar" role="img" aria-label="${esc(parts.map(p => `${p.name} ${p.n}`).join(', '))}">${blocks}</div><div class="seglist">${list}</div>`;
   }
 
@@ -660,7 +717,7 @@
     return `<div class="hbars">${rows.map(([k, n]) => {
       const f = Object.assign({}, base);
       if (k === UC_OLD_BAR) f._missing = 1; else if (field === '_q') f[k === '(not set)' ? 'Use Case' : '_q'] = k === '(not set)' ? '_blank' : k; else f[field] = k === '(not set)' ? '_blank' : k;
-      return `<div class="hbar" role="button" tabindex="0" data-go="${view}" data-f='${escAttr(JSON.stringify(f))}' data-tip-title="${esc(k)}" data-tip-rows='${escAttr(JSON.stringify([{ c: k === '(not set)' ? 'var(--s-none)' : 'var(--s1)', l: 'Records', v: n }]))}'>
+      return `<div class="hbar" role="button" tabindex="0" data-go="${view}" data-f='${esc(JSON.stringify(f))}' data-tip-title="${esc(k)}" data-tip-rows='${esc(JSON.stringify([{ c: k === '(not set)' ? 'var(--s-none)' : 'var(--s1)', l: 'Records', v: n }]))}'>
         <span class="name">${esc(k)}</span><span class="track"><span class="fill ${k === '(not set)' ? 'none' : ''}" style="width:${(100 * n / max).toFixed(1)}%"></span></span><span class="n">${n}</span></div>`;
     }).join('')}</div>`;
   }
@@ -672,7 +729,7 @@
       <tbody>${team.map(t => {
         const b = band(t.m.score);
         const od = t.m.overdueP.length + t.m.overdueR.length;
-        return `<tr tabindex="0" data-go="pocs" data-f='${escAttr(JSON.stringify({ Owner: t.o === '_none' ? '_blank' : t.o }))}'>
+        return `<tr tabindex="0" data-go="pocs" data-f='${esc(JSON.stringify({ Owner: t.o === '_none' ? '_blank' : t.o }))}'>
           <td><span class="who">${t.o === '_none' ? '<span class="avatar none">?</span>' : `<span class="avatar">${esc(initials(t.name))}</span>`}${esc(t.name)}</span></td>
           <td>${t.m.activeP.length + t.m.activeR.length}</td>
           <td class="${od ? 'warnv' : 'zero'}">${od}</td>
@@ -896,21 +953,27 @@
       </section>`;
 
     const q = $('#q');
-    q.addEventListener('input', debounce(() => { f._q = q.value; renderList(key); const n = $('#q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250));
-    $$('select[data-f]', v).forEach(s => s.onchange = () => { f[s.dataset.f] = s.value; renderList(key); });
-    $('#mine').onchange = e => { f._mine = e.target.checked; renderList(key); };
-    $('#miss').onchange = e => { f._missing = e.target.checked; renderList(key); };
-    $$('[data-unquick]', v).forEach(b => b.onclick = () => { delete f[b.dataset.unquick]; renderList(key); });
-    if ($('#clear')) $('#clear').onclick = () => { S.f[key] = {}; renderList(key); };
-    $('#new').onclick = () => openDrawer(key, null);
+    const page = NAMES[key];
+    q.addEventListener('input', debounce(() => { f._q = q.value; logSearch(page, q.value); renderList(key); const n = $('#q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250));
+    $$('select[data-f]', v).forEach(s => s.onchange = () => {
+      f[s.dataset.f] = s.value;
+      track('Filtered list', `${page} · ${s.dataset.f}: ${s.value === '_blank' ? 'not set' : s.value || 'any'}`);
+      renderList(key);
+    });
+    $('#mine').onchange = e => { f._mine = e.target.checked; track('Filtered list', `${page} · Only mine: ${e.target.checked ? 'on' : 'off'}`); renderList(key); };
+    $('#miss').onchange = e => { f._missing = e.target.checked; track('Filtered list', `${page} · Has gaps: ${e.target.checked ? 'on' : 'off'}`); renderList(key); };
+    $$('[data-unquick]', v).forEach(b => b.onclick = () => { track('Removed filter', `${page} · ${QUICK[b.dataset.unquick]}`); delete f[b.dataset.unquick]; renderList(key); });
+    if ($('#clear')) $('#clear').onclick = () => { track('Cleared filters', `${page} · removed: ${describeFilters(S.f[key])}`); S.f[key] = {}; renderList(key); };
+    $('#new').onclick = () => openDrawer(key, null, page);
     $('#export').onclick = () => exportCsv(key, rows);
     $$('th[data-sort]', v).forEach(th => th.onclick = () => {
       const c = th.dataset.sort;
       S.sort[key] = [c, S.sort[key][0] === c ? -S.sort[key][1] : 1];
+      track('Sorted list', `${page} by ${c}, ${S.sort[key][1] > 0 ? 'ascending' : 'descending'}`);
       renderList(key);
     });
     $$('tbody tr', v).forEach(tr => {
-      const open = () => openDrawer(key, S[key].find(r => r.ID === tr.dataset.id));
+      const open = () => openDrawer(key, S[key].find(r => r.ID === tr.dataset.id), page + ' list');
       tr.onclick = open;
       tr.onkeydown = e => { if (e.key === 'Enter') open(); };
     });
@@ -937,11 +1000,13 @@
     rows.sort((a, b) => SEV_ORDER[a.sev] - SEV_ORDER[b.sev] || (a.r.Owner || '~').localeCompare(b.r.Owner || '~') || a.r.ID.localeCompare(b.r.ID));
     const ownerKey = f.Owner === '_blank' ? '_none' : (f.Owner || '');
 
+    const ucOldN = S.pocs.concat(S.presales).filter(r => oldTags(r['Use Case']).length).length;
     const v = $('#view');
     v.innerHTML = `
       <div class="page-head">
         <div><h1>Missing info</h1><p class="sub">Records that cannot be fully reported yet. Pick a person, then open each record and complete it.</p></div>
       </div>
+      ${S.admin && ucOldN ? `<section class="card uc-banner">${icon('warning')}<div class="uc-text"><b>${ucOldN} record${ucOldN === 1 ? '' : 's'} still have old use case text.</b><span>Match them to the list automatically. The old text is kept in Notes and History. Anything that cannot be matched stays here to pick by hand.</span></div><button class="btn primary" id="uc-run">${icon('check')}Match old use cases</button></section>` : ''}
       <div class="owner-cards">${cards.map(([k, name, list]) => {
         const high = list.filter(x => x.sev === 'High').length;
         return `<button class="owner-card ${ownerKey === k ? 'on' : ''}" data-owner="${esc(k)}">
@@ -971,12 +1036,26 @@
         <div class="table-foot"><span>${rows.length} record${rows.length === 1 ? '' : 's'} need attention</span><span>Click a row to complete it</span></div>
       </section>`;
 
-    $$('[data-owner]', v).forEach(b => b.onclick = () => { f.Owner = b.dataset.owner === '_none' ? '_blank' : b.dataset.owner; renderMissing(); });
-    $$('[data-sev]', v).forEach(b => b.onclick = () => { f.sev = b.dataset.sev; renderMissing(); });
-    $$('[data-tab]', v).forEach(b => b.onclick = () => { f.tab = b.dataset.tab; renderMissing(); });
-    $('#m-mine').onchange = e => { f._mine = e.target.checked; renderMissing(); };
+    $$('[data-owner]', v).forEach(b => b.onclick = () => { f.Owner = b.dataset.owner === '_none' ? '_blank' : b.dataset.owner; track('Filtered missing info', 'Person: ' + $('.top', b).textContent.trim()); renderMissing(); });
+    $$('[data-sev]', v).forEach(b => b.onclick = () => { f.sev = b.dataset.sev; track('Filtered missing info', 'Importance: ' + b.textContent.trim()); renderMissing(); });
+    $$('[data-tab]', v).forEach(b => b.onclick = () => { f.tab = b.dataset.tab; track('Filtered missing info', 'Section: ' + b.textContent.trim()); renderMissing(); });
+    $('#m-mine').onchange = e => { f._mine = e.target.checked; track('Filtered missing info', `Only mine: ${e.target.checked ? 'on' : 'off'}`); renderMissing(); };
+    if ($('#uc-run')) $('#uc-run').onclick = async () => {
+      const b = $('#uc-run');
+      b.disabled = true; b.textContent = 'Matching…';
+      try {
+        const res = await api('unifyUseCases');
+        const d = await api('bootstrap');
+        S.pocs = d.pocs; S.presales = d.presales;
+        toast(`Matched ${res.changed} records. ${res.left} left to pick by hand.`);
+        render();
+      } catch (e) {
+        b.disabled = false; b.innerHTML = icon('check') + 'Match old use cases';
+        toast('Could not match: ' + e.message);
+      }
+    };
     $$('tbody tr', v).forEach(tr => {
-      const open = () => openDrawer(tr.dataset.k, S[tr.dataset.k].find(r => r.ID === tr.dataset.id));
+      const open = () => openDrawer(tr.dataset.k, S[tr.dataset.k].find(r => r.ID === tr.dataset.id), 'Missing info');
       tr.onclick = open;
       tr.onkeydown = e => { if (e.key === 'Enter') open(); };
     });
@@ -987,7 +1066,6 @@
   const D0 = () => ({ entries: null, today: TODAY, seesOthers: false, missingToday: [], days: '30', person: '', q: '',
                       form: { date: TODAY, plan: '', done: '', blockers: '' }, dirty: false,
                       mode: read('ca_daily_mode') === 'team' ? 'team' : 'post', blockersOnly: false, open: {}, sort: ['Date', -1] });
-  S.daily = D0();
 
   const DAILY_FIELDS = [
     ['plan', 'Plan', 'Plan for today', 'What will you work on today?'],
@@ -1094,12 +1172,14 @@
     form.oninput = e => { if (e.target.name) { f[e.target.name] = e.target.value; st.dirty = true; } };
     $('#df-date').onchange = e => {
       if (st.dirty && !confirmDiscard()) { e.target.value = f.date; return; }
-      fillForm(e.target.value || st.today); renderDaily();
+      fillForm(e.target.value || st.today);
+      track('Picked date for own update', `${f.date} → ${S.daily.form.date}${myEntry(S.daily.form.date) ? ' (has an update, opened it to edit)' : ' (nothing posted yet)'}`);
+      renderDaily();
     };
     form.onsubmit = async e => {
       e.preventDefault();
       const err = $('#df-error');
-      if (![f.plan, f.done, f.blockers].some(x => String(x).trim())) { err.textContent = 'Write at least one of: Plan for today, Done, or Blockers / notes.'; return; }
+      if (![f.plan, f.done, f.blockers].some(x => String(x).trim())) { err.textContent = 'Write at least one of: Plan for today, Done, or Blockers / notes.'; track('Save blocked', `Daily update for ${f.date}: all fields empty`); return; }
       const btn = $('#df-save'); btn.disabled = true; err.textContent = '';
       try {
         const { entry } = await api('dailySave', { entry: f });
@@ -1125,12 +1205,13 @@
     };
 
     // feed
-    $$('[data-ddays]', v).forEach(b => b.onclick = async () => { st.days = b.dataset.ddays; st.entries = null; renderDaily(); });
-    if ($('#dl-person')) $('#dl-person').onchange = e => { st.person = e.target.value; renderDaily(); };
+    $$('[data-ddays]', v).forEach(b => b.onclick = async () => { st.days = b.dataset.ddays; track('Changed daily period', b.textContent.trim()); st.entries = null; renderDaily(); });
+    if ($('#dl-person')) $('#dl-person').onchange = e => { st.person = e.target.value; track('Filtered daily updates', 'Person: ' + (e.target.value || 'Everyone')); renderDaily(); };
     const qi = $('#dl-q');
-    qi.oninput = debounce(() => { st.q = qi.value; renderDaily(); const n = $('#dl-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
+    qi.oninput = debounce(() => { st.q = qi.value; logSearch('Daily updates', qi.value); renderDaily(); const n = $('#dl-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
     $$('[data-dedit]', v).forEach(b => b.onclick = () => {
       if (st.dirty && !confirmDiscard()) return;
+      track('Opened own update to edit', `Update for ${b.dataset.dedit}`, (myEntry(b.dataset.dedit) || {}).ID);
       fillForm(b.dataset.dedit); renderDaily();
       const t = $('#df-plan'); if (t) { t.focus(); t.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
     });
@@ -1171,6 +1252,7 @@
       if (S.daily.mode === 'post' && S.daily.dirty && !confirmDiscard()) return;
       S.daily.mode = b.dataset.dmode;
       store('ca_daily_mode', S.daily.mode);
+      track('Switched daily view', b.textContent.trim());
       renderDaily();
     });
   }
@@ -1232,18 +1314,23 @@
 
     bindDailyMode();
     const qi = $('#dt-q');
-    qi.oninput = debounce(() => { st.q = qi.value; renderDailyTeam(); const n = $('#dt-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
-    $$('[data-ddays]', v).forEach(b => b.onclick = () => { st.days = b.dataset.ddays; st.entries = null; renderDaily(); });
-    $('#dt-person').onchange = e => { st.person = e.target.value; renderDailyTeam(); };
-    $('#dt-blk').onchange = e => { st.blockersOnly = e.target.checked; renderDailyTeam(); };
-    if ($('#dt-clear')) $('#dt-clear').onclick = () => { st.q = ''; st.person = ''; st.blockersOnly = false; renderDailyTeam(); };
+    qi.oninput = debounce(() => { st.q = qi.value; logSearch('Daily updates, team view', qi.value); renderDailyTeam(); const n = $('#dt-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250);
+    $$('[data-ddays]', v).forEach(b => b.onclick = () => { st.days = b.dataset.ddays; track('Changed daily period', `Team view: ${b.textContent.trim()}`); st.entries = null; renderDaily(); });
+    $('#dt-person').onchange = e => { st.person = e.target.value; track('Filtered daily updates', 'Team view · Person: ' + (e.target.value || 'Everyone')); renderDailyTeam(); };
+    $('#dt-blk').onchange = e => { st.blockersOnly = e.target.checked; track('Filtered daily updates', `Team view · Only with blockers: ${e.target.checked ? 'on' : 'off'}`); renderDailyTeam(); };
+    if ($('#dt-clear')) $('#dt-clear').onclick = () => { st.q = ''; st.person = ''; st.blockersOnly = false; track('Cleared filters', 'Daily updates, team view'); renderDailyTeam(); };
     $$('th[data-dsort]', v).forEach(th => th.onclick = () => {
       const k = th.dataset.dsort;
       st.sort = [k, st.sort[0] === k ? -st.sort[1] : (k === 'Date' ? -1 : 1)];
+      track('Sorted list', `Daily updates, team view by ${k}, ${st.sort[1] > 0 ? 'ascending' : 'descending'}`);
       renderDailyTeam();
     });
     $$('tbody tr[data-did]', v).forEach(tr => {
-      const toggle = () => { const id = tr.dataset.did; st.open[id] = !st.open[id]; tr.classList.toggle('open', st.open[id]); tr.setAttribute('aria-expanded', st.open[id]); };
+      const toggle = () => {
+        const id = tr.dataset.did; st.open[id] = !st.open[id]; tr.classList.toggle('open', st.open[id]); tr.setAttribute('aria-expanded', st.open[id]);
+        const e = st.entries.find(x => x.ID === id);
+        if (st.open[id] && e) track('Read daily update', `${e.Person}'s update for ${e.Date}`, id);
+      };
       tr.onclick = toggle;
       tr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
     });
@@ -1256,6 +1343,8 @@
       a.download = `Daily_updates_${st.today}.csv`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      track('Exported CSV', `Daily updates: ${rows.length} updates, last ${st.days} days, file ${a.download}` +
+        [st.person && `person ${st.person}`, st.blockersOnly && 'only with blockers', st.q && `search "${st.q}"`].filter(Boolean).map(x => ' · ' + x).join(''));
       toast(`Exported ${rows.length} updates`);
     };
   }
@@ -1362,10 +1451,13 @@
   }
   const norm = s => String(s || '').toLowerCase().replace(/[\W_]+/g, '');
 
-  function openDrawer(key, rec) {
+  function openDrawer(key, rec, via) {
     lastFocus = document.activeElement;
     editing = { key, orig: rec || {} };
     const isNew = !rec;
+    const src = via ? ` (from ${via})` : '';
+    if (isNew) track('Started new record', `New ${SINGULAR[key].toLowerCase()} form opened${src}`);
+    else track('Opened record', `${NAMES[key]} ${rec.ID} · ${[rec.Account || rec.Title, rec.Activity, rec.Status, rec.Owner || 'Unassigned'].filter(Boolean).join(' · ')}${src}`, rec.ID);
     const r = rec ? Object.assign({}, rec) : {
       Owner: (S.lists.Owner || []).includes(S.me.name) ? S.me.name : '',
       Status: key === 'pocs' ? 'Not Started' : 'Ongoing',
@@ -1421,7 +1513,7 @@
     $('#form').classList.toggle('hidden', which !== 'details');
     $('#history-body').classList.toggle('hidden', which !== 'history');
     $('.drawer-foot').classList.toggle('hidden', which !== 'details');
-    if (which === 'history' && editing && editing.orig.ID) loadHistory(editing.orig.ID);
+    if (which === 'history' && editing && editing.orig.ID) { track('Viewed record history', `${NAMES[editing.key]} ${editing.orig.ID}`, editing.orig.ID); loadHistory(editing.orig.ID); }
   }
 
   async function loadHistory(id) {
@@ -1502,17 +1594,19 @@
     $$('.field', $('#form')).forEach(b => { b.dataset.touched = '1'; });
     markRequired(key);
     const missing = FIELDS[key].filter(f => (f.req || (f.reqIf && f.reqIf(merged))) && !merged[f.k]).map(f => f.k);
+    const which = orig.ID ? `${NAMES[key]} ${orig.ID}` : `New ${SINGULAR[key].toLowerCase()}`;
     if (missing.length) {
+      track('Save blocked', `${which}: required fields empty: ${missing.join(', ')}`, orig.ID);
       $('#form-error').textContent = 'Please fill: ' + missing.join(', ');
       const first = $('.field.invalid input, .field.invalid select, .field.invalid textarea', $('#form'));
       if (first) first.focus();
       return;
     }
-    if (merged['Contact Email'] && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(merged['Contact Email'])) { $('#form-error').textContent = 'Contact email is not valid'; return; }
+    if (merged['Contact Email'] && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(merged['Contact Email'])) { track('Save blocked', `${which}: Contact email "${merged['Contact Email']}" is not valid`, orig.ID); $('#form-error').textContent = 'Contact email is not valid'; return; }
 
     // send only what changed, so two people editing different fields do not overwrite each other
     const diff = {};
-    Object.keys(vals).forEach(k => { if (k !== 'ID' && String(orig[k] || '') !== vals[k]) diff[k] = vals[k]; });
+    changedFields().forEach(k => { diff[k] = vals[k]; });
     if (orig.ID && !Object.keys(diff).length) { closeDrawer(); return; }
     if (orig.ID) diff.ID = orig.ID;
 
@@ -1522,7 +1616,7 @@
       const res = await api('save', { sheet: key, record: diff });
       const i = S[key].findIndex(r => r.ID === res.record.ID);
       if (i >= 0) S[key][i] = res.record; else S[key].push(res.record);
-      closeDrawer();
+      closeDrawer(true); // the save itself is logged by the server, with every changed value
       toast(orig.ID ? `Saved ${res.record.ID}` : `Created ${res.record.ID}`);
       render();
     } catch (e) {
@@ -1530,9 +1624,22 @@
     } finally { btn.disabled = false; btn.textContent = orig.ID ? 'Save changes' : 'Create'; }
   }
 
-  function closeDrawer() {
+  /** form fields whose value differs from the stored record */
+  function changedFields() {
+    const vals = formValues();
+    return Object.keys(vals).filter(k => k !== 'ID' && String(editing.orig[k] || '') !== vals[k]);
+  }
+
+  function closeDrawer(saved) {
     const d = $('#drawer');
     if (!d.classList.contains('open')) return;
+    if (saved !== true && editing) { // also called as a click handler, so check for true exactly
+      const { key, orig } = editing;
+      const ch = changedFields();
+      if (!orig.ID) track('Closed new record without creating it', `New ${SINGULAR[key].toLowerCase()}` + (ch.length ? `; had filled: ${ch.join(', ')}` : ''));
+      else if (ch.length) track('Closed record without saving', `${NAMES[key]} ${orig.ID}: unsaved changes to ${ch.map(k => `${k} ("${orig[k] || ''}" → "${formValues()[k]}")`).join(', ')}`, orig.ID);
+      else track('Closed record', `${NAMES[key]} ${orig.ID}, no changes`, orig.ID);
+    }
     d.classList.remove('open');
     d.setAttribute('aria-hidden', 'true');
     $('#drawer-scrim').classList.add('hidden');
@@ -1559,11 +1666,12 @@
     a.download = `${NAMES[key].replace(/\W+/g, '_')}_${TODAY}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const fd = describeFilters(S.f[key]);
+    track('Exported CSV', `${NAMES[key]}: ${rows.length} of ${S[key].length} rows, file ${a.download}${fd ? ' · filters: ' + fd : ' · no filters'}`);
     toast(`Exported ${rows.length} rows`);
   }
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-  const escAttr = esc;
   function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
   function loading(on) { $('#loading').classList.toggle('hidden', !on); }
   function toast(msg) {

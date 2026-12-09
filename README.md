@@ -53,10 +53,19 @@ Phone / browser  →  GitHub Pages (the app)  →  Apps Script (the connector)  
 One update per person per day (editing the same date updates it). Only the author can edit or delete an update.
 Who can read them is one setting at the top of the daily section in `backend/Code.gs`: `DAILY_VISIBILITY = 'admins'` (default: own + Admins see all), `'everyone'`, or `'own'`.
 
-## History
+## History and activity log
 
-Every save made in the app is recorded in the hidden **History** tab of the sheet: who made it, when, which field changed, and the old → new value. Team changes are recorded too.
-It does **not** record viewing, searching, exporting, or edits made directly in the Google Sheet.
+The sheet keeps two records of what happens in the app:
+
+- **Activity Log** tab: everything people do in the app, one row per action. Each row has the time to the second, the person and their email, the action, the record ID, the full details, the page, the device (for example "Chrome on Windows") and a session ID that ties one visit together. It covers:
+  - signing in and out, and refused sign-ins
+  - moving between pages, including where the move came from (for example "from Overview · Overdue now")
+  - every filter, sort and search, opening, closing and viewing the history of a record, and saves blocked by empty fields
+  - every change with its real values, for example *"Status moved from Ongoing to Done; Actual Date set to 2026-12-09"* or *"Assigned to Sara (was Malik)"*
+  - team changes, daily updates, CSV exports (with row count and filters), and failed actions with the reason
+- **History** tab (hidden): field-by-field changes per record. The record's **History** tab in the app shows this.
+
+The Activity Log tab is created automatically the first time something is logged. Edits made directly in the Google Sheet are not logged.
 
 ## Data rules
 
@@ -79,6 +88,5 @@ DSME-CA/
 │   └── assets/           logo.jpg (browser tab icon), logo-mark.png (logo without frame)
 ├── backend/
 │   └── Code.gs           The connector: copy of the code inside Apps Script
-├── data/                 Local spreadsheet copy only, never uploaded to GitHub
 └── README.md
 ```
