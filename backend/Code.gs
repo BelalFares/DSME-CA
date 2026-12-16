@@ -13,8 +13,9 @@ const SHEETS = {
   presales: { name: 'Presales',     prefix: 'PRE-' },
 };
 const TEAM_SHEET = 'Team';       // hidden: Email | Name | Role
-const HISTORY_SHEET = 'History'; // hidden: every change, who and when
-const OLD_LISTS_SHEET = 'Lists'; // no longer used; setup() removes it
+const HISTORY_SHEET = 'History'; // hidden: field-by-field changes of PoC / Presales records, newest first
+// Tab order in the sheet (tidySheets() applies it; tabs not listed go after these)
+const TAB_ORDER = ['PoCs & Demos', 'Presales', 'Daily Updates', 'Team', 'Activity Log', 'History'];
 
 // Dropdown values used by the app. Owner names come from the Team tab.
 const LISTS = {
@@ -61,11 +62,12 @@ function doPost(e) {
       case 'dailyList':   result = dailyList_(user, req.days); break;
       case 'dailySave':   result = dailySave_(user, req.entry || {}); break;
       case 'dailyDelete': result = dailyDelete_(user, req.id); break;
-      case 'unifyUseCases': requireAdmin_(user); result = unifyUseCases_(user); break;
       case 'log':         result = logEvents_(user, req.events); break;
       default: throw new Error('Unknown action');
     }
-    return json_({ ok: true, data: result });
+    const out = { ok: true, data: result };
+    if (REQ_.issued) out.session = REQ_.issued; // just signed in with Google: the app keeps this instead
+    return json_(out);
   } catch (err) {
     // a signed-in person's failed action is logged too, with the reason
     if (user && req.action !== 'log') {
@@ -77,9 +79,9 @@ function doPost(e) {
   }
 }
 const FAILED_LABELS = {
-  save: 'save record', history: 'load history', team: 'load team', teamAdd: 'add team member',
+  bootstrap: 'open the app', save: 'save record', history: 'load history', team: 'load team', teamAdd: 'add team member',
   teamRemove: 'remove team member', teamRole: 'change role', dailyList: 'load daily updates',
-  dailySave: 'save daily update', dailyDelete: 'delete daily update', unifyUseCases: 'match old use cases',
+  dailySave: 'save daily update', dailyDelete: 'delete daily update',
 };
 
 function doGet() {
@@ -87,13 +89,22 @@ function doGet() {
 }
 
 // ------------------------------------------------------------------ auth
+// Google's sign-in token lasts only 1 hour. After a Google sign-in the server gives the app its own
+// session, signed with a secret kept in Script Properties, that lasts SESSION_HOURS.
+// The Team tab is still checked on every request: removing someone locks them out at once.
+// To sign everyone out: delete the SESSION_SECRET script property (Project settings > Script properties).
+const SESSION_HOURS = 10;
+const SESSION_PREFIX = 'ca1.';
+
 function authenticate_(token) {
   if (!token) throw authError_('Please sign in');
+  token = String(token);
   const cache = CacheService.getScriptCache();
   const key = 'tok_' + Utilities.base64EncodeWebSafe(
       Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token));
-  let email = cache.get(key);
-  if (!email) {
+  const fromGoogle = token.indexOf(SESSION_PREFIX) !== 0;
+  let email = fromGoogle ? cache.get(key) : readSession_(token);
+  if (fromGoogle && !email) {
     const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' +
                                   encodeURIComponent(token), { muteHttpExceptions: true });
     if (res.getResponseCode() !== 200) throw authError_('Session expired, sign in again');
@@ -108,20 +119,64 @@ function authenticate_(token) {
   }
   const member = team_().find(function (m) { return m.email === email; });
   if (!member) {
-    activity_([activityRow_({ name: '(not on team)', email: email }, 'Sign-in refused', '', 'This Google account is not on the team list')], false);
-    throw authError_('Your account (' + email + ') is not on the team list. Ask Tasneem to add you.');
+    const refusedKey = 'refused_' + key;
+    if (!cache.get(refusedKey)) {
+      cache.put(refusedKey, '1', 600);
+      activity_([activityRow_({ name: '(not on team)', email: email }, 'Sign-in refused', '', 'This Google account is not on the team list')], false);
+    }
+    throw authError_('Your account (' + email + ') is not on the team list. Ask an admin to add you.');
   }
+  if (fromGoogle) REQ_.issued = makeSession_(email);
   return member;
 }
 
 function authError_(msg) { const e = new Error(msg); e.auth = true; return e; }
 
+/** session = "ca1." + payload + "." + signature; payload = { e: email, x: expiry in seconds } */
+function makeSession_(email) {
+  const payload = Utilities.base64EncodeWebSafe(JSON.stringify({ e: email, x: Math.floor(Date.now() / 1000) + SESSION_HOURS * 3600 }));
+  return SESSION_PREFIX + payload + '.' + sign_(payload);
+}
+
+function readSession_(token) {
+  const p = token.slice(SESSION_PREFIX.length).split('.');
+  if (p.length !== 2 || !sameText_(sign_(p[0]), p[1])) throw authError_('Please sign in again.');
+  let data;
+  try { data = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(p[0])).getDataAsString()); }
+  catch (e) { throw authError_('Please sign in again.'); }
+  if (!(Number(data.x) * 1000 > Date.now())) throw authError_('Your session ended (sign-ins last ' + SESSION_HOURS + ' hours). Please sign in again.');
+  return String(data.e || '').toLowerCase();
+}
+
+function sign_(text) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, sessionSecret_()));
+}
+
+/** created the first time it is needed; never leaves the server */
+function sessionSecret_() {
+  const props = PropertiesService.getScriptProperties();
+  let s = props.getProperty('SESSION_SECRET');
+  if (s) return s;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    s = props.getProperty('SESSION_SECRET');
+    if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); props.setProperty('SESSION_SECRET', s); }
+    return s;
+  } finally { lock.releaseLock(); }
+}
+
+/** compares two strings in the same time whatever they hold */
+function sameText_(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+/** people who can sign in (rows with an email) */
 function team_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
-  if (!sh) throw new Error('Team tab missing - run setup() once from the Apps Script editor');
-  return sh.getDataRange().getValues().slice(1)
-    .filter(function (r) { return r[0]; })
-    .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), name: String(r[1]).trim(), role: String(r[2] || 'Member').trim() }; });
+  return teamRows_().filter(function (p) { return p.email; });
 }
 
 // ------------------------------------------------------------------ team management (admins only)
@@ -132,21 +187,26 @@ function requireAdmin_(user) {
   if (!isAdmin_(user)) throw new Error('Only admins can manage the team.');
 }
 
-/** every filled row of the Team tab, including people whose email is not set yet */
-function teamRows_() {
+/** every filled row of the Team tab, including people whose email is not set yet.
+ *  Read once per request: sign-in, the Owner list and team changes all use it. */
+let TEAM_ROWS_ = null;
+function teamRows_(fresh) {
+  if (TEAM_ROWS_ && !fresh) return TEAM_ROWS_;
   const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
-  return sh.getDataRange().getValues().map(function (r, i) {
+  if (!sh) throw new Error('Team tab missing - run setup() once from the Apps Script editor');
+  return TEAM_ROWS_ = sh.getDataRange().getValues().map(function (r, i) {
     return { row: i + 1, email: String(r[0]).trim().toLowerCase(), name: String(r[1]).trim(), role: String(r[2] || 'Member').trim() };
   }).slice(1).filter(function (p) { return p.email || p.name; });
 }
 
 function teamView_() {
-  return { team: teamRows_().map(function (p) { return { email: p.email, name: p.name, role: p.role }; }), owners: lists_().Owner };
+  return { team: teamRows_(true).map(function (p) { return { email: p.email, name: p.name, role: p.role }; }), owners: lists_().Owner };
 }
 
 function teamAdd_(user, person) {
   const email = String(person.email || '').trim().toLowerCase();
   const name = String(person.name || '').replace(/\s+/g, ' ').trim();
+  if (/^[=+\-@]/.test(name)) throw new Error('A name cannot start with = + - or @.');
   const role = ROLES.indexOf(person.role) >= 0 ? person.role : 'Member';
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Please enter a valid email.');
   if (!name) throw new Error('Please enter a name.');
@@ -155,7 +215,7 @@ function teamAdd_(user, person) {
   lock.waitLock(20000);
   try {
     const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
-    const rows = teamRows_();
+    const rows = teamRows_(true);
     if (rows.some(function (p) { return p.email === email; })) throw new Error(email + ' is already on the team.');
     const sameName = rows.find(function (p) { return p.name.toLowerCase() === name.toLowerCase(); });
     if (sameName && sameName.email) throw new Error('The name "' + name + '" is already used by ' + sameName.email + '. Use a different name.');
@@ -165,7 +225,6 @@ function teamAdd_(user, person) {
     } else {
       sh.appendRow([email, name, role]);
     }
-    logTeam_(user, '(added)', '', email + ' · ' + name + ' · ' + role);
     activity_([activityRow_(user, 'Added team member', '', name + ' <' + email + '> as ' + role +
       (sameName ? ' (filled in the email on the existing row for ' + sameName.name + ')' : ''))], true);
     return teamView_();
@@ -179,13 +238,12 @@ function teamRemove_(user, key) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const rows = teamRows_();
+    const rows = teamRows_(true);
     const p = rows.find(function (x) { return (x.email && x.email === key) || (!x.email && x.name.toLowerCase() === key); });
     if (!p) throw new Error('That person is no longer on the team.');
     if (p.email && p.email === user.email) throw new Error('You cannot remove yourself.');
     if (isAdmin_(p) && rows.filter(isAdmin_).length <= 1) throw new Error('You cannot remove the last admin.');
     SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET).deleteRow(p.row);
-    logTeam_(user, '(removed)', p.email + ' · ' + p.name + ' · ' + p.role, '');
     activity_([activityRow_(user, 'Removed team member', '', p.name + (p.email ? ' <' + p.email + '>' : ' (no email)') + ', was ' + p.role)], true);
     return teamView_();
   } finally {
@@ -199,24 +257,18 @@ function teamRole_(user, key, role) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const rows = teamRows_();
+    const rows = teamRows_(true);
     const p = rows.find(function (x) { return (x.email && x.email === key) || (!x.email && x.name.toLowerCase() === key); });
     if (!p) throw new Error('That person is no longer on the team.');
     if (p.role === role) return teamView_();
     if (p.email && p.email === user.email) throw new Error('You cannot change your own role.');
     if (isAdmin_(p) && role !== 'Admin' && rows.filter(isAdmin_).length <= 1) throw new Error('You cannot remove the last admin.');
     SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET).getRange(p.row, 3).setValue(role);
-    logTeam_(user, '(role changed) ' + (p.email || p.name), p.role, role);
     activity_([activityRow_(user, 'Changed role', '', p.name + (p.email ? ' <' + p.email + '>' : '') + ': role moved from ' + p.role + ' to ' + role)], true);
     return teamView_();
   } finally {
     lock.releaseLock();
   }
-}
-
-function logTeam_(user, what, from, to) {
-  const sh = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
-  if (sh) sh.appendRow([new Date(), 'TEAM', user.name, what, from, to]);
 }
 
 // ------------------------------------------------------------------ daily updates
@@ -234,6 +286,7 @@ function dailySheet_() {
   let sh = ss.getSheetByName(DAILY_SHEET);
   if (!sh) { // created automatically the first time; no setup step needed
     sh = ss.insertSheet(DAILY_SHEET, ss.getNumSheets());
+    placeTabs_(ss);
     sh.appendRow(DAILY_HEADERS);
     sh.getRange(1, 1, 1, DAILY_HEADERS.length).setFontWeight('bold');
     sh.setFrozenRows(1);
@@ -301,18 +354,16 @@ function dailySave_(user, input) {
     let id;
     if (mine) {
       id = mine.ID;
-      sh.getRange(mine.row, 3, 1, 6).setValues([[user.name, user.email, plan, done, blockers, now]]);
+      sh.getRange(mine.row, 3, 1, 6).setValues([[user.name, user.email, safe_(plan), safe_(done), safe_(blockers), now]]);
       const before = { Plan: mine.Plan, Done: mine.Done, 'Blockers / Notes': mine.Blockers };
       const after = { Plan: plan, Done: done, 'Blockers / Notes': blockers };
       const fields = ['Plan', 'Done', 'Blockers / Notes'];
-      logChanges_(user, id, before, after, fields, false);
       const changed = fields.filter(function (k) { return String(before[k] || '') !== after[k]; });
       activity_([activityRow_(user, 'Edited daily update', id, 'Update for ' + date + ': ' +
         (changed.length ? changed.map(function (k) { return change_(k, before[k], after[k]); }).join('; ') : 'saved with no changes'))], true);
     } else {
       id = nextId_(sh.getDataRange().getValues(), 'DAY-');
-      sh.appendRow([id, dateVal, user.name, user.email, plan, done, blockers, now]);
-      logChanges_(user, id, {}, {}, [], true);
+      sh.appendRow([id, dateVal, user.name, user.email, safe_(plan), safe_(done), safe_(blockers), now]);
       activity_([activityRow_(user, 'Posted daily update', id, 'Update for ' + date + '. ' +
         [['Plan', plan], ['Done', done], ['Blockers / Notes', blockers]].filter(function (x) { return x[1]; })
           .map(function (x) { return x[0] + ': "' + short_(x[1]) + '"'; }).join('; '))], true);
@@ -332,8 +383,6 @@ function dailyDelete_(user, id) {
     if (!e) throw new Error('That update no longer exists.');
     if (e.Email !== user.email) throw new Error('You can only delete your own updates.');
     dailySheet_().deleteRow(e.row);
-    const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
-    if (hist) hist.appendRow([new Date(), id, user.name, '(deleted)', e.Date, '']);
     activity_([activityRow_(user, 'Deleted daily update', id, 'Update for ' + e.Date + ' deleted. It said: ' +
       [['Plan', e.Plan], ['Done', e.Done], ['Blockers / Notes', e.Blockers]].filter(function (x) { return x[1]; })
         .map(function (x) { return x[0] + ': "' + short_(x[1]) + '"'; }).join('; '))], true);
@@ -350,17 +399,17 @@ function bootstrap_(user) {
     lists: lists_(),
     pocs: readAll_('pocs'),
     presales: readAll_('presales'),
-    dailyPostedToday: dailyRows_().some(function (e) { return e.Email === user.email && e.Date === todayStr_(); }),
+    dailyPostedToday: (function (today) {
+      return dailyRows_().some(function (e) { return e.Email === user.email && e.Date === today; });
+    })(todayStr_()),
   };
 }
 
 function lists_() {
   const out = JSON.parse(JSON.stringify(LISTS));
   // Owner dropdown = every name in the Team tab (also people without an email yet)
-  const sh = SpreadsheetApp.getActive().getSheetByName(TEAM_SHEET);
-  out.Owner = sh ? sh.getDataRange().getValues().slice(1)
-    .map(function (r) { return String(r[1]).trim(); })
-    .filter(function (n, i, a) { return n && a.indexOf(n) === i; }) : [];
+  out.Owner = teamRows_().map(function (p) { return p.name; })
+    .filter(function (n, i, a) { return n && a.indexOf(n) === i; });
   return out;
 }
 
@@ -376,16 +425,35 @@ function readAll_(key) {
 }
 
 function history_(id) {
+  // only records that exist in the PoCs & Demos or Presales tab, whatever their ID looks like:
+  // older History rows also hold daily updates (their full text) and team changes (emails),
+  // which members must not be able to read through this
+  id = String(id || '');
+  const ok = id && Object.keys(SHEETS).some(function (k) {
+    const sh = sheet_(k);
+    if (sh.getLastRow() < 2) return false;
+    return sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues() // the ID column only
+      .some(function (r) { return String(r[0]) === id; });
+  });
+  if (!ok) throw new Error('Unknown record');
   const sh = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
   return sh.getDataRange().getValues().slice(1)
     .filter(function (r) { return r[1] === id; })
-    .map(function (r) { return { when: out_(r[0], true), id: r[1], by: r[2], field: r[3], from: out_(r[4]), to: out_(r[5]) }; })
-    .reverse();
+    .sort(function (a, b) { return new Date(b[0]) - new Date(a[0]); })
+    .map(function (r) { return { when: out_(r[0], true), id: r[1], by: r[2], field: r[3], from: out_(r[4]), to: out_(r[5]) }; });
 }
 
 // ------------------------------------------------------------------ write
+const MAX_FIELD_TEXT = 20000; // a Sheets cell holds at most 50,000 characters
+
 function save_(user, key, incoming) {
   if (!SHEETS[key]) throw new Error('Unknown sheet');
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) throw new Error('Nothing to save');
+  Object.keys(incoming).forEach(function (k) {
+    const v = incoming[k];
+    if (v != null && typeof v !== 'string' && typeof v !== 'number') throw new Error(k + ' is not a valid value');
+    if (String(v == null ? '' : v).length > MAX_FIELD_TEXT) throw new Error(k + ' is too long (max ' + MAX_FIELD_TEXT + ' characters)');
+  });
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -413,14 +481,17 @@ function save_(user, key, incoming) {
     }
 
     const row = headers.map(function (h) { return in_(h, merged[h]); });
+    let rowNumber;
     if (rowIndex > 0) {
-      sh.getRange(rowIndex + 1, 1, 1, headers.length).setValues([row]);
+      rowNumber = rowIndex + 1;
+      sh.getRange(rowNumber, 1, 1, headers.length).setValues([row]);
     } else {
       sh.appendRow(row);
+      rowNumber = sh.getLastRow();
     }
     logChanges_(user, merged.ID, current, merged, headers, rowIndex < 1);
     activity_([activityRow_.apply(null, [user].concat(recordActivity_(key, current, merged, headers, rowIndex < 1)))], true);
-    return { record: readRow_(sh, merged.ID, headers) };
+    return { record: readRow_(sh, rowNumber, headers) };
   } finally {
     lock.releaseLock();
   }
@@ -456,9 +527,9 @@ function logChanges_(user, id, before, after, headers, isNew) {
   headers.forEach(function (h) {
     const a = before[h] == null ? '' : String(before[h]);
     const b = after[h] == null ? '' : String(after[h]);
-    if (!isNew && a !== b) rows.push([now, id, user.name, h, a, b]);
+    if (!isNew && a !== b) rows.push([now, id, user.name, h, safe_(a), safe_(b)]);
   });
-  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, 6).setValues(rows);
+  if (rows.length && sh) addTop_(sh, rows, 6);
 }
 
 // ------------------------------------------------------------------ activity log
@@ -476,6 +547,7 @@ function activitySheet_() {
   let sh = ss.getSheetByName(ACTIVITY_SHEET);
   if (!sh) { // created automatically the first time; no setup step needed
     sh = ss.insertSheet(ACTIVITY_SHEET, ss.getNumSheets());
+    placeTabs_(ss);
     sh.appendRow(ACTIVITY_HEADERS);
     sh.getRange(1, 1, 1, ACTIVITY_HEADERS.length).setFontWeight('bold');
     sh.setFrozenRows(1);
@@ -497,7 +569,7 @@ function activity_(rows, locked) {
   try {
     if (!locked) lock.waitLock(10000);
     const sh = activitySheet_();
-    sh.getRange(sh.getLastRow() + 1, 1, rows.length, ACTIVITY_HEADERS.length).setValues(rows);
+    addTop_(sh, rows.slice().sort(function (a, b) { return b[0] - a[0]; }), ACTIVITY_HEADERS.length);
   } catch (err) {
     Logger.log('Activity log not written: ' + err); // the log must never block the real action
   } finally {
@@ -556,10 +628,46 @@ function short_(v) { const s = str_(v).replace(/\s+/g, ' ').trim(); return s.len
 function cell_(v, max) {
   let s = str_(v);
   if (s.length > max) s = s.slice(0, max - 1) + '…';
-  return /^[=+\-@]/.test(s) ? "'" + s : s;
+  return safe_(s);
+}
+/** Text typed in the app is stored as text, never run as a formula: Sheets treats a value
+ *  starting with = + - @ as a formula (e.g. =IMPORTDATA(...) could send sheet data out).
+ *  The leading ' is not part of the value: getValues() reads it back without it. */
+function safe_(v) {
+  return typeof v === 'string' && /^[=+\-@]/.test(v) ? "'" + v : v;
 }
 
 // ------------------------------------------------------------------ helpers
+/** Writes rows (already newest first) just under the header, so the newest is always on top. */
+function addTop_(sh, rows, width) {
+  if (sh.getMaxRows() < 2) sh.insertRowsAfter(1, rows.length); else sh.insertRowsBefore(2, rows.length);
+  const range = sh.getRange(2, 1, rows.length, width);
+  range.setFontWeight('normal').setBackground(null).setFontColor(null); // not the header's style
+  range.setValues(rows);
+  sh.getRange(2, 1, rows.length, 1).setNumberFormat('yyyy-mm-dd hh:mm:ss');
+}
+
+/** puts the tabs in TAB_ORDER; tabs not in the list keep their order after these */
+function placeTabs_(ss) {
+  try {
+    const active = ss.getActiveSheet();
+    const hidden = [];
+    let pos = 1;
+    TAB_ORDER.forEach(function (name) {
+      const sh = ss.getSheetByName(name);
+      if (!sh) return;
+      if (sh.isSheetHidden()) hidden.push(sh);
+      ss.setActiveSheet(sh); // moving a tab needs it active, which also shows a hidden one
+      ss.moveActiveSheet(pos++);
+    });
+    const back = active && !active.isSheetHidden() && hidden.indexOf(active) < 0 ? active : ss.getSheets()[0];
+    ss.setActiveSheet(back);
+    hidden.forEach(function (sh) { sh.hideSheet(); });
+  } catch (err) {
+    Logger.log('Tabs not reordered: ' + err); // the order is cosmetic: never block a save for it
+  }
+}
+
 function splitTags_(v) { return String(v || '').split(/\s*,\s*/).filter(function (t) { return t; }); }
 function sheet_(key) {
   const sh = SpreadsheetApp.getActive().getSheetByName(SHEETS[key].name);
@@ -567,9 +675,9 @@ function sheet_(key) {
   return sh;
 }
 
-function readRow_(sh, id, headers) {
-  const values = sh.getDataRange().getValues();
-  const r = values.find(function (row) { return row[0] === id; });
+/** one saved row, read back so the app gets exactly what the sheet stored (dates, numbers) */
+function readRow_(sh, rowNumber, headers) {
+  const r = sh.getRange(rowNumber, 1, 1, headers.length).getValues()[0];
   const rec = {};
   headers.forEach(function (h, i) { rec[h] = out_(r[i]); });
   return rec;
@@ -609,7 +717,7 @@ function in_(header, v) {
     const p = String(v).split('-');
     return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
   }
-  return v;
+  return safe_(v);
 }
 
 function json_(obj) {
@@ -620,7 +728,6 @@ function json_(obj) {
 /**
  * Run once from the Apps Script editor (Extensions > Apps Script inside the Google Sheet).
  * - creates the "Team" tab (left visible so you can fill it) and the hidden "History" tab
- * - removes the old "Lists" tab and the dropdown rules that pointed at it
  * Safe to run again: it never deletes your PoC / Presales data.
  */
 function setup() {
@@ -635,17 +742,12 @@ function setup() {
   if (!team) {
     team = ss.insertSheet(TEAM_SHEET, ss.getNumSheets());
     const me = Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail();
-    team.getRange(1, 1, 5, 3).setValues([
-      ['Email', 'Name', 'Role'],
-      [me, 'Belal', 'Admin'],
-      ['', 'Tasneem', 'Admin'],
-      ['', 'Fakhr', 'Member'],
-      ['', 'Malik', 'Member'],
-    ]);
+    // the person running setup becomes the first Admin; add everyone else from the app's Team page
+    team.getRange(1, 1, 2, 3).setValues([['Email', 'Name', 'Role'], [me, me.split('@')[0], 'Admin']]);
     team.getRange('A1:C1').setFontWeight('bold').setBackground('#1F3A5F').setFontColor('#FFFFFF');
     team.setColumnWidth(1, 280); team.setColumnWidth(2, 140); team.setColumnWidth(3, 100);
     team.setFrozenRows(1);
-    Logger.log('Created the "Team" tab. Fill in the missing emails in column A.');
+    Logger.log('Created the "Team" tab with you as Admin. Change your name in column B if needed.');
   } else {
     Logger.log('"Team" tab already exists - left as is.');
   }
@@ -660,143 +762,62 @@ function setup() {
   }
   hist.hideSheet();
 
-  // 3. Remove the old Lists tab: clear the dropdown rules that reference it first
-  const lists = ss.getSheetByName(OLD_LISTS_SHEET);
-  if (lists) {
-    ['pocs', 'presales'].forEach(function (k) {
-      const sh = ss.getSheetByName(SHEETS[k].name);
-      sh.getRange(2, 1, Math.max(sh.getMaxRows() - 1, 1), sh.getMaxColumns()).clearDataValidations();
-    });
-    ss.deleteSheet(lists);
-    Logger.log('Removed the "Lists" tab and its dropdown rules (the app has its own dropdowns).');
-  }
-
   team.showSheet();
+  tidySheets();
   ss.setActiveSheet(team);
-  Logger.log('Setup done. Open the "Team" tab and add each person\'s Google email in column A.');
+  Logger.log('Setup done. Add the rest of the team from the app (Team page) or in the "Team" tab.');
 }
 
-// ------------------------------------------------------------------ one-time: unify old use cases
-// Keyword rules that turn old free-text use cases into values from LISTS['Use Case'].
-const USE_CASE_RULES = [
-  ['AML', /\baml\b|anti.?money|money launder|go ?aml|transa?c?tion monit|\btm\b|threshold ?tun|ale?r?t adjud|smart investigation|swift ?investig|swiftmx/],
-  ['Fraud (SFD)', /sfd|fraud|fruad|signature|document authenticity|facial recog/],
-  ['Sanctions & Screening', /sanction|screening/],
-  ['CDD/KYC', /\bcdd\b|\bsdd\b|kyc|due diligence/],
-  ['FATCA/CRS', /fatca|\bcrs\b/],
-  ['FCA', /\bfca\b|fcra/],
-  ['TBML / Trade Finance', /tbml|trade ?(finance|based)|\bucp\b|traedname|tradename/],
-  ['Case Management', /case ?management|case narration/],
-  ['Credit & Risk', /credit|risk|ifrs|scoring|\bgcm\b|decisioning/],
-  ['GRC', /\bgrc/],
-  ['AI / GenAI', /\bai\b|genai|gen ai|\bllm|\brag\b|chatbot|chat ?with|\bagent|multiagent|copilot|assistant|vectara|anthro|summari[sz]/],
-  ['Analytics & ML', /\bml\b|machine learning|datarobot|churn|forecast|analytics|data ?science|optimi[sz]ation|research/],
-  ['BI & Visualisation', /dashboard|visuali[sz]|tableau|power ?bi|qlik|\bva\b|report/],
-  ['Data Governance', /govern|goverenance|ataccama|data quality|catalog/],
-  ['Data Platform', /data ?(platform|lake|warehouse)|lakehouse|\bedw\b|cloudera|databricks|snowflake|kafka|confluent|\bcdp\b|\betl\b|stream|parquet|data mapping|informatica|cloud/],
-  ['Modernisation & Upgrade', /moderni|upgrade|migrat|environment setup|linux/],
-  ['Automation', /automat|\bmom\b|outsystems|portal|regist(e)?ration/],
-  ['Healthcare', /health|patient|clinic|diabet|kidney|kideny|cancer|emergen|hospital/],
-];
-
-// Records whose old text has no keyword to match (activities, meetings, companies, industries),
-// matched by hand once. These come before the keyword rules.
-const USE_CASE_BY_ID = (function () {
-  const groups = {
-    'AML': ['ENG-0120', 'ENG-0185', 'ENG-0203', 'ENG-0281', 'ENG-0333'],
-    'Fraud (SFD)': ['ENG-0013', 'ENG-0329'],
-    'Credit & Risk': ['ENG-0065', 'ENG-0090', 'ENG-0271'],
-    'Data Governance': ['ENG-0295'],
-    'Data Platform': ['PRE-0010'],
-    'Analytics & ML': ['ENG-0112', 'ENG-0127'],
-    'Other': [
-      // industries, not use cases
-      'ENG-0116', 'ENG-0219', 'ENG-0252', 'ENG-0284',
-      // activities, meetings, deliverables
-      'ENG-0006', 'ENG-0041', 'ENG-0059', 'ENG-0066', 'ENG-0069', 'ENG-0079', 'ENG-0086', 'ENG-0088',
-      'ENG-0110', 'ENG-0130', 'ENG-0150', 'ENG-0191', 'ENG-0196', 'ENG-0198', 'ENG-0205', 'ENG-0207',
-      'ENG-0214', 'ENG-0249', 'ENG-0258', 'ENG-0274', 'ENG-0306', 'ENG-0311', 'ENG-0313', 'ENG-0320', 'ENG-0359',
-      // companies, people, products, internal tasks
-      'ENG-0045', 'ENG-0058', 'ENG-0104', 'ENG-0126', 'ENG-0131', 'ENG-0137', 'ENG-0195', 'ENG-0213',
-      'ENG-0232', 'ENG-0233', 'ENG-0238', 'ENG-0242', 'ENG-0245', 'ENG-0251', 'ENG-0256', 'ENG-0301',
-      'ENG-0307', 'ENG-0308', 'ENG-0318', 'ENG-0330', 'ENG-0343', 'ENG-0347', 'ENG-0348', 'ENG-0351',
-    ],
-  };
-  const byId = {};
-  Object.keys(groups).forEach(function (v) { groups[v].forEach(function (id) { byId[id] = v; }); });
-  return byId;
-})();
-
+// ------------------------------------------------------------------ one-time: tidy the sheet
 /**
- * Admins run it from the app (Missing info > "Match old use cases"), or from the editor
- * (select unifyUseCases, click Run).
- * - Old use cases are matched to the list, e.g. "aml SFD" becomes "AML, Fraud (SFD)".
- * - The old text is added to Notes ("Old use case: ...") and to the History tab, so nothing is lost.
- * - Values it cannot match are left as they are; the app lists them under Missing info
- *   ("Use Case not from the list") so someone can pick the right ones.
- * Safe to run again: values already from the list are skipped.
+ * Run once from the Apps Script editor (select tidySheets, click Run). Safe to run again.
+ * - puts the tabs in order: PoCs & Demos, Presales, Daily Updates, Team, Activity Log, History (hidden)
+ * - moves old team and daily-update changes from History into the Activity Log
+ *   (History is now only for PoC / Presales records; nothing is deleted)
+ * - sorts History and the Activity Log newest first (new rows are added at the top from now on)
  */
-function unifyUseCases() {
-  const r = unifyUseCases_({ name: 'Use case cleanup (Apps Script editor)', email: Session.getEffectiveUser().getEmail() });
-  Logger.log('Updated ' + r.changed + ' records. ' + r.left + ' could not be matched: they show in the app under Missing info as "Use Case not from the list".');
-  if (r.unmatched.length) Logger.log('Not matched (first ' + r.unmatched.length + '):\n' + r.unmatched.join('\n'));
-}
-
-function unifyUseCases_(user) {
+function tidySheets() {
+  const ss = SpreadsheetApp.getActive();
   const lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  lock.waitLock(30000);
   try {
-    const r = unifyUseCasesRun_(user.name);
-    activity_([activityRow_(user, 'Matched old use cases', '', r.changed + ' records changed to values from the list (old text kept in Notes and History); ' +
-      r.left + ' could not be matched and are left to pick by hand')], true);
-    return r;
-  } finally { lock.releaseLock(); }
-}
-
-function unifyUseCasesRun_(by) {
-  const list = LISTS['Use Case'];
-  const hist = SpreadsheetApp.getActive().getSheetByName(HISTORY_SHEET);
-  const now = new Date();
-  const log = [];
-  let changed = 0, left = 0;
-  const unmatched = [];   // everything that could not be matched, so the app can show it
-  ['pocs', 'presales'].forEach(function (key) {
-    const sh = sheet_(key);
-    const values = sh.getDataRange().getValues();
-    const h = values[0];
-    const cUse = h.indexOf('Use Case'), cNotes = h.indexOf('Notes');
-    if (cUse < 0) return;
-    for (let i = 1; i < values.length; i++) {
-      const row = values[i];
-      const old = String(row[cUse] || '').trim();
-      if (!row[0] || !old) continue;
-      if (splitTags_(old).every(function (t) { return list.indexOf(t) >= 0; })) continue;
-      const text = old.toLowerCase();
-      const tags = USE_CASE_BY_ID[row[0]] ? [USE_CASE_BY_ID[row[0]]] : USE_CASE_RULES.filter(function (r) { return r[1].test(text); }).map(function (r) { return r[0]; });
-      if (!tags.length) {
-        left++;
-        unmatched.push(row[0] + ': ' + old);
-        continue;
+    const act = activitySheet_();
+    const hist = ss.getSheetByName(HISTORY_SHEET);
+    let moved = 0;
+    if (hist && hist.getLastRow() > 1) {
+      const values = hist.getDataRange().getValues();
+      // only team and daily-update rows move; every other row is a record's history and stays,
+      // whatever its ID looks like
+      const isRecord = function (r) { return r[1] !== 'TEAM' && String(r[1]).indexOf('DAY-') !== 0; };
+      const keep = values.slice(1).filter(isRecord);
+      const move = values.slice(1).filter(function (r) { return r[0] && !isRecord(r); });
+      if (move.length) {
+        const rows = move.map(function (r) {
+          const team = r[1] === 'TEAM';
+          const details = (team ? '' : 'Daily update ' + r[1] + ' · ') + str_(r[3]) +
+            (str_(r[4]) || str_(r[5]) ? ': ' + (str_(r[4]) ? '"' + short_(r[4]) + '" → ' : '') + '"' + short_(r[5]) + '"' : '');
+          return [r[0] instanceof Date ? r[0] : new Date(r[0]), cell_(r[2], 80), '', team ? 'Team change (from old History)' : 'Daily update change (from old History)',
+                  team ? '' : cell_(r[1], 40), cell_(details, 5000), '', '', ''];
+        });
+        act.getRange(act.getLastRow() + 1, 1, rows.length, ACTIVITY_HEADERS.length).setValues(rows);
+        moved = rows.length;
       }
-      const now_ = tags.join(', ');
-      row[cUse] = now_;
-      log.push([now, row[0], by, 'Use Case', old, now_]);
-      if (cNotes >= 0) {
-        const n = String(row[cNotes] || '');
-        if (n.indexOf('Old use case:') < 0) {
-          const nn = (n ? n + '\n' : '') + 'Old use case: ' + old;
-          log.push([now, row[0], by, 'Notes', n, nn]);
-          row[cNotes] = nn;
-        }
-      }
-      changed++;
+      // rewrite History with only the record changes, newest first
+      // (safe_: text read back has lost its protecting ' and must not turn into a formula)
+      keep.sort(function (a, b) { return new Date(b[0]) - new Date(a[0]); });
+      hist.getRange(2, 1, values.length - 1, values[0].length).clearContent();
+      if (keep.length) hist.getRange(2, 1, keep.length, keep[0].length).setValues(keep.map(function (r) { return r.map(safe_); }));
+      hist.getRange(2, 1, Math.max(keep.length, 1), 1).setNumberFormat('yyyy-mm-dd hh:mm:ss');
+      hist.setFrozenRows(1);
+      hist.hideSheet();
     }
-    // write back only the two columns, so dates and other cells are untouched
-    if (values.length > 1) {
-      sh.getRange(2, cUse + 1, values.length - 1, 1).setValues(values.slice(1).map(function (r) { return [r[cUse]]; }));
-      if (cNotes >= 0) sh.getRange(2, cNotes + 1, values.length - 1, 1).setValues(values.slice(1).map(function (r) { return [r[cNotes]]; }));
+    if (act.getLastRow() > 2) {
+      act.getRange(2, 1, act.getLastRow() - 1, ACTIVITY_HEADERS.length).sort({ column: 1, ascending: false });
     }
-  });
-  if (log.length && hist) hist.getRange(hist.getLastRow() + 1, 1, log.length, 6).setValues(log);
-  return { changed: changed, left: left, unmatched: unmatched };
+    placeTabs_(ss);
+    Logger.log('Tabs ordered. ' + moved + ' old team / daily-update changes moved from History to the Activity Log. ' +
+               'History and Activity Log now show the newest first.');
+  } finally {
+    lock.releaseLock();
+  }
 }

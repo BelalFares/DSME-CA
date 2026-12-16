@@ -7,7 +7,7 @@
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  const TODAY = iso(new Date());
+  const TODAY = iso(new Date()); // the page reloads when the day changes (see init)
   const addDays = (n, from) => { const d = from ? new Date(from + 'T00:00') : new Date(); d.setDate(d.getDate() + n); return iso(d); };
   const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00') - new Date(a + 'T00:00')) / 864e5);
 
@@ -159,8 +159,11 @@
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // simple request: no CORS preflight
       body: JSON.stringify(Object.assign({ action, token: S.token, session: SESSION, device: DEVICE, page: PAGE_NAMES[S.view] || S.view }, payload)),
     });
-    const body = await res.json();
+    let body;
+    try { body = await res.json(); }
+    catch (e) { throw new Error(`The server did not answer properly (HTTP ${res.status}). Please try again in a minute.`); }
     if (!body.ok) { if (body.auth) signOut(body.error); throw new Error(body.error); }
+    if (body.session) keepToken(body.session); // swap Google's 1-hour token for the 10-hour session
     return body.data;
   }
 
@@ -188,10 +191,12 @@
     clearTimeout(logTimer);
     if (!LOGQ.length || !S.token || !CONFIGURED) return;
     const events = LOGQ.splice(0, LOGQ.length);
+    const token = S.token;
     // keepalive: the request still goes out when the tab is being closed
     fetch(CFG.API_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'log', token: S.token, session: SESSION, device: DEVICE, events }) })
-      .catch(() => { LOGQ = events.concat(LOGQ).slice(-200); }); // offline: keep them for the next send
+      body: JSON.stringify({ action: 'log', token, session: SESSION, device: DEVICE, events }) })
+      // offline: keep them for the next send, unless someone else has signed in since
+      .catch(() => { if (S.token === token) LOGQ = events.concat(LOGQ).slice(-200); });
   }
   // search words are logged once the person stops typing
   const logSearch = debounce((where, q) => { if (q.trim()) track('Searched', `${where}: "${q.trim()}"`); }, 1500);
@@ -205,10 +210,14 @@
   }
 
   // ------------------------------------------------------------ auth
+  // The token is Google's (lasts 1 hour) until the server answers with its own session (lasts 10 hours,
+  // see SESSION_HOURS in Code.gs). It is kept in localStorage so closing the tab does not sign you out;
+  // Sign out removes it.
   function tokenValid(t) {
-    try { return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000 > Date.now() + 60000; }
+    try { const p = JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); return (p.exp || p.x) * 1000 > Date.now() + 60000; }
     catch (e) { return false; }
   }
+  function keepToken(t) { S.token = t; store('ca_token', t); }
   function showLogin(msg) {
     $('#app').classList.add('hidden');
     $('#login').classList.remove('hidden');
@@ -218,7 +227,7 @@
     const init = () => {
       if (!window.google || !google.accounts) return setTimeout(init, 200);
       google.accounts.id.initialize({ client_id: CFG.GOOGLE_CLIENT_ID, auto_select: true,
-        callback: r => { S.token = r.credential; store('ca_token', r.credential, true); start('Signed in with Google'); } });
+        callback: r => { keepToken(r.credential); start('Signed in with Google'); } });
       google.accounts.id.renderButton($('#google-btn'), { theme: 'outline', size: 'large', shape: 'rectangular', text: 'signin_with', width: 296 });
       google.accounts.id.prompt();
     };
@@ -227,7 +236,9 @@
   function signOut(msg) {
     if (!msg && S.token && S.me) { track('Signed out', `${S.me.name} clicked Sign out`); flushLog(); }
     S.token = null;
-    store('ca_token', null, true);
+    LOGQ = []; clearTimeout(logTimer);
+    store('ca_token', null);
+    store('ca_token', null, true); // where older versions of the app kept it
     if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
     showLogin(msg);
   }
@@ -272,27 +283,31 @@
     window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
     window.addEventListener('popstate', () => {
       if (!S.me) return;
-      closeDrawer();
+      closeDrawer('force');
       const v = viewFromHash() || 'dashboard';
       if (v !== S.view) go(v, null, true);
     });
     // send pending activity before the tab is hidden or closed
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushLog(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushLog();
+      // back to a tab left open overnight: reload so "today", overdue and due-soon are right
+      else if (iso(new Date()) !== TODAY && !editing && !(S.daily && S.daily.dirty)) location.reload();
+    });
     window.addEventListener('pagehide', flushLog);
     hydrateIcons();
     $$('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.view, null, false, 'main menu')));
     $('#brand-link').addEventListener('click', e => { e.preventDefault(); go('dashboard', null, false, 'logo'); });
     $('#signout').addEventListener('click', () => signOut());
-    $('#drawer-close').addEventListener('click', closeDrawer);
-    $('#form-cancel').addEventListener('click', closeDrawer);
-    $('#drawer-scrim').addEventListener('click', closeDrawer);
+    $('#drawer-close').addEventListener('click', () => closeDrawer());
+    $('#form-cancel').addEventListener('click', () => closeDrawer());
+    $('#drawer-scrim').addEventListener('click', () => closeDrawer());
     initThemeSwitch();
     $$('.drawer-tabs button').forEach(b => b.addEventListener('click', () => drawerTab(b.dataset.dtab)));
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
     window.addEventListener('resize', debounce(() => { if (S.view === 'dashboard') drawCharts(); }, 150));
     paintTheme();
     if (!CONFIGURED) { showLogin('The app is not connected yet. Please contact the app administrator.'); return; }
-    const t = read('ca_token', true);
+    const t = read('ca_token');
     if (t && tokenValid(t)) { S.token = t; start('Reopened the app (still signed in)'); } else showLogin();
   }
 
@@ -1000,13 +1015,11 @@
     rows.sort((a, b) => SEV_ORDER[a.sev] - SEV_ORDER[b.sev] || (a.r.Owner || '~').localeCompare(b.r.Owner || '~') || a.r.ID.localeCompare(b.r.ID));
     const ownerKey = f.Owner === '_blank' ? '_none' : (f.Owner || '');
 
-    const ucOldN = S.pocs.concat(S.presales).filter(r => oldTags(r['Use Case']).length).length;
     const v = $('#view');
     v.innerHTML = `
       <div class="page-head">
         <div><h1>Missing info</h1><p class="sub">Records that cannot be fully reported yet. Pick a person, then open each record and complete it.</p></div>
       </div>
-      ${S.admin && ucOldN ? `<section class="card uc-banner">${icon('warning')}<div class="uc-text"><b>${ucOldN} record${ucOldN === 1 ? '' : 's'} still have old use case text.</b><span>Match them to the list automatically. The old text is kept in Notes and History. Anything that cannot be matched stays here to pick by hand.</span></div><button class="btn primary" id="uc-run">${icon('check')}Match old use cases</button></section>` : ''}
       <div class="owner-cards">${cards.map(([k, name, list]) => {
         const high = list.filter(x => x.sev === 'High').length;
         return `<button class="owner-card ${ownerKey === k ? 'on' : ''}" data-owner="${esc(k)}">
@@ -1040,21 +1053,6 @@
     $$('[data-sev]', v).forEach(b => b.onclick = () => { f.sev = b.dataset.sev; track('Filtered missing info', 'Importance: ' + b.textContent.trim()); renderMissing(); });
     $$('[data-tab]', v).forEach(b => b.onclick = () => { f.tab = b.dataset.tab; track('Filtered missing info', 'Section: ' + b.textContent.trim()); renderMissing(); });
     $('#m-mine').onchange = e => { f._mine = e.target.checked; track('Filtered missing info', `Only mine: ${e.target.checked ? 'on' : 'off'}`); renderMissing(); };
-    if ($('#uc-run')) $('#uc-run').onclick = async () => {
-      const b = $('#uc-run');
-      b.disabled = true; b.textContent = 'Matching…';
-      try {
-        const res = await api('unifyUseCases');
-        const d = await api('bootstrap');
-        S.pocs = d.pocs; S.presales = d.presales;
-        toast(`Matched ${res.changed} records. ${res.left} left to pick by hand.`);
-        if (res.unmatched && res.unmatched.length) console.log('[use cases] not matched:\n' + res.unmatched.join('\n'));
-        render();
-      } catch (e) {
-        b.disabled = false; b.innerHTML = icon('check') + 'Match old use cases';
-        toast('Could not match: ' + e.message);
-      }
-    };
     $$('tbody tr', v).forEach(tr => {
       const open = () => openDrawer(tr.dataset.k, S[tr.dataset.k].find(r => r.ID === tr.dataset.id), 'Missing info');
       tr.onclick = open;
@@ -1074,8 +1072,11 @@
     ['blockers', 'Blockers', 'Blockers / notes', 'Anything blocking you, or worth flagging? (optional)'],
   ];
 
+  let dailyReq = 0;
   async function loadDaily() {
+    const mine = ++dailyReq; // only the latest request counts when the period is switched quickly
     const d = await api('dailyList', { days: S.daily.days });
+    if (mine !== dailyReq) throw Object.assign(new Error('superseded'), { superseded: true });
     Object.assign(S.daily, { entries: d.entries, today: d.today || TODAY, seesOthers: !!d.seesOthers, missingToday: d.missingToday || [] });
   }
 
@@ -1100,7 +1101,7 @@
     const st = S.daily;
     if (!st.entries) {
       v.innerHTML = dailySkeleton(st.mode);
-      try { await loadDaily(); fillForm(st.form.date); } catch (e) { v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+      try { await loadDaily(); fillForm(st.form.date); } catch (e) { if (!e.superseded && S.view === 'daily') v.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
       if (S.view !== 'daily') return;
     }
     if (st.mode === 'team' && st.seesOthers) return renderDailyTeam();
@@ -1337,7 +1338,7 @@
     });
     $('#dt-export').onclick = () => {
       const head = ['Date', 'Person', 'Plan for today', 'Done', 'Blockers / notes', 'Updated'];
-      const qv = x => `"${String(x == null ? '' : x).replace(/"/g, '""')}"`;
+      const qv = csvCell;
       const csv = [head.map(qv).join(',')].concat(rows.map(e => [e.Date, e.Person, e.Plan, e.Done, e.Blockers, e.Updated].map(qv).join(','))).join('\r\n');
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
@@ -1452,7 +1453,9 @@
   }
   const norm = s => String(s || '').toLowerCase().replace(/[\W_]+/g, '');
 
+  /** rec: the record, or null for a new one (undefined = it was not found) */
   function openDrawer(key, rec, via) {
+    if (rec === undefined) { toast('That record is no longer there. Reload the page to get the latest data.'); return; }
     lastFocus = document.activeElement;
     editing = { key, orig: rec || {} };
     const isNew = !rec;
@@ -1496,6 +1499,7 @@
     }));
     if (!isNew) { $$('.field', form).forEach(b => { b.dataset.touched = '1'; }); }
     markRequired(key);
+    editing.start = formValues(); // to tell real edits from the form's starting values
     form.onsubmit = e => { e.preventDefault(); submit(); };
 
     $('#form-save').textContent = isNew ? 'Create' : 'Save changes';
@@ -1608,7 +1612,7 @@
     // send only what changed, so two people editing different fields do not overwrite each other
     const diff = {};
     changedFields().forEach(k => { diff[k] = vals[k]; });
-    if (orig.ID && !Object.keys(diff).length) { closeDrawer(); return; }
+    if (orig.ID && !Object.keys(diff).length) { closeDrawer('force'); return; }
     if (orig.ID) diff.ID = orig.ID;
 
     const btn = $('#form-save');
@@ -1631,12 +1635,21 @@
     return Object.keys(vals).filter(k => k !== 'ID' && String(editing.orig[k] || '') !== vals[k]);
   }
 
-  function closeDrawer(saved) {
+  /** how: true = just saved, 'force' = close even with unsaved edits (Back button), nothing = the person asked to close */
+  function closeDrawer(how) {
     const d = $('#drawer');
     if (!d.classList.contains('open')) return;
-    if (saved !== true && editing) { // also called as a click handler, so check for true exactly
+    if (how !== true && editing) {
       const { key, orig } = editing;
       const ch = changedFields();
+      // first close with unsaved edits only warns; the second one discards
+      const now = formValues();
+      const dirty = Object.keys(now).some(k => now[k] !== (editing.start || {})[k]);
+      if (!how && dirty && !editing.warned) {
+        editing.warned = true;
+        $('#form-error').textContent = 'You have unsaved changes. Close again to discard them, or Save.';
+        return;
+      }
       if (!orig.ID) track('Closed new record without creating it', `New ${SINGULAR[key].toLowerCase()}` + (ch.length ? `; had filled: ${ch.join(', ')}` : ''));
       else if (ch.length) track('Closed record without saving', `${NAMES[key]} ${orig.ID}: unsaved changes to ${ch.map(k => `${k} ("${orig[k] || ''}" → "${formValues()[k]}")`).join(', ')}`, orig.ID);
       else track('Closed record', `${NAMES[key]} ${orig.ID}, no changes`, orig.ID);
@@ -1660,7 +1673,7 @@
 
   function exportCsv(key, rows) {
     const cols = FIELDS[key].map(f => f.k);
-    const q = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+    const q = csvCell;
     const csv = [cols.map(q).join(',')].concat(rows.map(r => cols.map(c => q(r[c])).join(','))).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
@@ -1672,6 +1685,12 @@
     toast(`Exported ${rows.length} rows`);
   }
 
+  /** one CSV cell; text starting with = + - @ gets a leading ' so a spreadsheet shows it instead of running it */
+  function csvCell(v) {
+    let s = String(v == null ? '' : v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return `"${s.replace(/"/g, '""')}"`;
+  }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
   function loading(on) { $('#loading').classList.toggle('hidden', !on); }

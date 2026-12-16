@@ -47,6 +47,7 @@ Phone / browser  →  GitHub Pages (the app)  →  Apps Script (the connector)  
 - **Admin:** everything, plus the Team page (add or remove people, change roles).
 - **Member:** view, add and edit records.
 - Safety rules: you can't remove yourself or change your own role, and the last Admin can't be removed.
+- A sign-in lasts **10 hours**, also after closing the tab (`SESSION_HOURS` in `backend/Code.gs`). Removing someone from the Team tab locks them out at once. To sign everyone out, delete the `SESSION_SECRET` script property in Apps Script (Project settings).
 
 ## Daily updates
 
@@ -63,9 +64,11 @@ The sheet keeps two records of what happens in the app:
   - every filter, sort and search, opening, closing and viewing the history of a record, and saves blocked by empty fields
   - every change with its real values, for example *"Status moved from Ongoing to Done; Actual Date set to 2026-12-09"* or *"Assigned to Sara (was Malik)"*
   - team changes, daily updates, CSV exports (with row count and filters), and failed actions with the reason
-- **History** tab (hidden): field-by-field changes per record. The record's **History** tab in the app shows this.
+- **History** tab (hidden): field-by-field changes of PoC and Presales records only. The record's **History** tab in the app shows this.
 
-The Activity Log tab is created automatically the first time something is logged. Edits made directly in the Google Sheet are not logged.
+Both tabs show the **newest first**: new rows are added right under the header, so there is no need to sort. The Activity Log tab is created automatically the first time something is logged. Edits made directly in the Google Sheet are not logged.
+
+Tab order: PoCs & Demos, Presales, Daily Updates, Team, Activity Log, History (hidden). To apply it to an existing sheet, run `tidySheets()` once from the Apps Script editor. It also sorts both log tabs newest first and moves old team and daily-update changes from History to the Activity Log (nothing is deleted).
 
 ## Data rules
 
