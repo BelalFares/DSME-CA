@@ -699,6 +699,34 @@ const USE_CASE_RULES = [
   ['Healthcare', /health|patient|clinic|diabet|kidney|kideny|cancer|emergen|hospital/],
 ];
 
+// Records whose old text has no keyword to match (activities, meetings, companies, industries),
+// matched by hand once. These come before the keyword rules.
+const USE_CASE_BY_ID = (function () {
+  const groups = {
+    'AML': ['ENG-0120', 'ENG-0185', 'ENG-0203', 'ENG-0281', 'ENG-0333'],
+    'Fraud (SFD)': ['ENG-0013', 'ENG-0329'],
+    'Credit & Risk': ['ENG-0065', 'ENG-0090', 'ENG-0271'],
+    'Data Governance': ['ENG-0295'],
+    'Data Platform': ['PRE-0010'],
+    'Analytics & ML': ['ENG-0112', 'ENG-0127'],
+    'Other': [
+      // industries, not use cases
+      'ENG-0116', 'ENG-0219', 'ENG-0252', 'ENG-0284',
+      // activities, meetings, deliverables
+      'ENG-0006', 'ENG-0041', 'ENG-0059', 'ENG-0066', 'ENG-0069', 'ENG-0079', 'ENG-0086', 'ENG-0088',
+      'ENG-0110', 'ENG-0130', 'ENG-0150', 'ENG-0191', 'ENG-0196', 'ENG-0198', 'ENG-0205', 'ENG-0207',
+      'ENG-0214', 'ENG-0249', 'ENG-0258', 'ENG-0274', 'ENG-0306', 'ENG-0311', 'ENG-0313', 'ENG-0320', 'ENG-0359',
+      // companies, people, products, internal tasks
+      'ENG-0045', 'ENG-0058', 'ENG-0104', 'ENG-0126', 'ENG-0131', 'ENG-0137', 'ENG-0195', 'ENG-0213',
+      'ENG-0232', 'ENG-0233', 'ENG-0238', 'ENG-0242', 'ENG-0245', 'ENG-0251', 'ENG-0256', 'ENG-0301',
+      'ENG-0307', 'ENG-0308', 'ENG-0318', 'ENG-0330', 'ENG-0343', 'ENG-0347', 'ENG-0348', 'ENG-0351',
+    ],
+  };
+  const byId = {};
+  Object.keys(groups).forEach(function (v) { groups[v].forEach(function (id) { byId[id] = v; }); });
+  return byId;
+})();
+
 /**
  * Admins run it from the app (Missing info > "Match old use cases"), or from the editor
  * (select unifyUseCases, click Run).
@@ -711,6 +739,7 @@ const USE_CASE_RULES = [
 function unifyUseCases() {
   const r = unifyUseCases_({ name: 'Use case cleanup (Apps Script editor)', email: Session.getEffectiveUser().getEmail() });
   Logger.log('Updated ' + r.changed + ' records. ' + r.left + ' could not be matched: they show in the app under Missing info as "Use Case not from the list".');
+  if (r.unmatched.length) Logger.log('Not matched (first ' + r.unmatched.length + '):\n' + r.unmatched.join('\n'));
 }
 
 function unifyUseCases_(user) {
@@ -730,6 +759,7 @@ function unifyUseCasesRun_(by) {
   const now = new Date();
   const log = [];
   let changed = 0, left = 0;
+  const unmatched = [];   // everything that could not be matched, so the app can show it
   ['pocs', 'presales'].forEach(function (key) {
     const sh = sheet_(key);
     const values = sh.getDataRange().getValues();
@@ -742,8 +772,12 @@ function unifyUseCasesRun_(by) {
       if (!row[0] || !old) continue;
       if (splitTags_(old).every(function (t) { return list.indexOf(t) >= 0; })) continue;
       const text = old.toLowerCase();
-      const tags = USE_CASE_RULES.filter(function (r) { return r[1].test(text); }).map(function (r) { return r[0]; });
-      if (!tags.length) { left++; continue; }
+      const tags = USE_CASE_BY_ID[row[0]] ? [USE_CASE_BY_ID[row[0]]] : USE_CASE_RULES.filter(function (r) { return r[1].test(text); }).map(function (r) { return r[0]; });
+      if (!tags.length) {
+        left++;
+        unmatched.push(row[0] + ': ' + old);
+        continue;
+      }
       const now_ = tags.join(', ');
       row[cUse] = now_;
       log.push([now, row[0], by, 'Use Case', old, now_]);
@@ -764,5 +798,5 @@ function unifyUseCasesRun_(by) {
     }
   });
   if (log.length && hist) hist.getRange(hist.getLastRow() + 1, 1, log.length, 6).setValues(log);
-  return { changed: changed, left: left };
+  return { changed: changed, left: left, unmatched: unmatched };
 }

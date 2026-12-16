@@ -1048,6 +1048,7 @@
         const d = await api('bootstrap');
         S.pocs = d.pocs; S.presales = d.presales;
         toast(`Matched ${res.changed} records. ${res.left} left to pick by hand.`);
+        if (res.unmatched && res.unmatched.length) console.log('[use cases] not matched:\n' + res.unmatched.join('\n'));
         render();
       } catch (e) {
         b.disabled = false; b.innerHTML = icon('check') + 'Match old use cases';
