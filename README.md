@@ -68,6 +68,8 @@ The sheet keeps two records of what happens in the app:
 
 Both tabs show the **newest first**: new rows are added right under the header, so there is no need to sort. The Activity Log tab is created automatically the first time something is logged. Edits made directly in the Google Sheet are not logged.
 
+Times are in Riyadh time (`TIME_ZONE` at the top of `backend/Code.gs`). Google defaults new sheets to US Pacific time, so on a new sheet, or after changing `TIME_ZONE`, run `fixTimeZone()` once from the Apps Script editor. It sets the sheet's time zone and corrects the times already logged.
+
 Tab order: PoCs & Demos, Presales, Daily Updates, Team, Activity Log, History (hidden). To apply it to an existing sheet, run `tidySheets()` once from the Apps Script editor. It also sorts both log tabs newest first and moves old team and daily-update changes from History to the Activity Log (nothing is deleted).
 
 ## Data rules

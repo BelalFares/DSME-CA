@@ -14,6 +14,10 @@ const SHEETS = {
 };
 const TEAM_SHEET = 'Team';       // hidden: Email | Name | Role
 const HISTORY_SHEET = 'History'; // hidden: field-by-field changes of PoC / Presales records, newest first
+// The team's time zone: every date and time is read and written in it, whatever the
+// script's or the sheet's own setting (Google defaults both to US Pacific time).
+// Run fixTimeZone() once after changing it.
+const TIME_ZONE = 'Asia/Riyadh';
 // Tab order in the sheet (tidySheets() applies it; tabs not listed go after these)
 const TAB_ORDER = ['PoCs & Demos', 'Presales', 'Daily Updates', 'Team', 'Activity Log', 'History'];
 
@@ -294,7 +298,7 @@ function dailySheet_() {
   return sh;
 }
 
-function todayStr_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+function todayStr_() { return Utilities.formatDate(new Date(), TIME_ZONE, 'yyyy-MM-dd'); }
 
 function dailyRows_() {
   const values = dailySheet_().getDataRange().getValues();
@@ -317,7 +321,7 @@ function publicDaily_(e) {
 function dailyList_(user, days) {
   days = Math.max(1, Math.min(Number(days) || 30, 366));
   const today = todayStr_();
-  const cutoff = Utilities.formatDate(new Date(Date.now() - days * 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const cutoff = Utilities.formatDate(new Date(Date.now() - days * 864e5), TIME_ZONE, 'yyyy-MM-dd');
   const rows = dailyRows_();
   const entries = rows.filter(function (e) { return e.Date >= cutoff && canSeeDaily_(user, e); })
     .sort(function (a, b) { return a.Date === b.Date ? String(b.Updated).localeCompare(String(a.Updated)) : (a.Date < b.Date ? 1 : -1); })
@@ -336,7 +340,7 @@ function dailyList_(user, days) {
 function dailySave_(user, input) {
   const date = String(input.date || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Please pick a date.');
-  const tomorrow = Utilities.formatDate(new Date(Date.now() + 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const tomorrow = Utilities.formatDate(new Date(Date.now() + 864e5), TIME_ZONE, 'yyyy-MM-dd');
   if (date > tomorrow) throw new Error('You can only add updates up to tomorrow.');
   const text = function (v) { return String(v || '').replace(/\r\n/g, '\n').trim().slice(0, DAILY_MAX_TEXT); };
   const plan = text(input.plan), done = text(input.done), blockers = text(input.blockers);
@@ -349,8 +353,7 @@ function dailySave_(user, input) {
     const rows = dailyRows_();
     const mine = rows.find(function (e) { return e.Email === user.email && e.Date === date; });
     const now = new Date();
-    const p = date.split('-');
-    const dateVal = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    const dateVal = Utilities.parseDate(date, TIME_ZONE, 'yyyy-MM-dd');
     let id;
     if (mine) {
       id = mine.ID;
@@ -706,7 +709,7 @@ function clean_(rec) {
 
 function out_(v, withTime) {
   if (v instanceof Date) {
-    return Utilities.formatDate(v, Session.getScriptTimeZone(), withTime ? 'yyyy-MM-dd HH:mm' : 'yyyy-MM-dd');
+    return Utilities.formatDate(v, TIME_ZONE, withTime ? 'yyyy-MM-dd HH:mm' : 'yyyy-MM-dd');
   }
   return v === null || v === undefined ? '' : v;
 }
@@ -714,8 +717,7 @@ function out_(v, withTime) {
 function in_(header, v) {
   if (v === undefined || v === null || v === '') return '';
   if (DATE_FIELDS.indexOf(header) >= 0) {
-    const p = String(v).split('-');
-    return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    return Utilities.parseDate(String(v), TIME_ZONE, 'yyyy-MM-dd');
   }
   return safe_(v);
 }
@@ -766,6 +768,45 @@ function setup() {
   tidySheets();
   ss.setActiveSheet(team);
   Logger.log('Setup done. Add the rest of the team from the app (Team page) or in the "Team" tab.');
+}
+
+// ------------------------------------------------------------------ one-time: time zone
+/**
+ * Run once from the Apps Script editor (select fixTimeZone, click Run). Safe to run again.
+ * Sets the sheet's time zone to TIME_ZONE and moves the times already written (Activity Log,
+ * History, Daily Updates "Updated At") so they show the real time in that zone.
+ * Date-only columns (Kickoff Date, Due Date, ...) keep their dates and are not touched.
+ */
+function fixTimeZone() {
+  const ss = SpreadsheetApp.getActive();
+  const old = ss.getSpreadsheetTimeZone();
+  if (old === TIME_ZONE) { Logger.log('The sheet is already on ' + TIME_ZONE + '. Nothing to do.'); return; }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    // [tab, header of its time column]
+    const cols = [[ACTIVITY_SHEET, 'When'], [HISTORY_SHEET, null], [DAILY_SHEET, 'Updated At']];
+    // read every time while the sheet is still on the old zone: getValues() gives the real moment
+    const saved = cols.map(function (c) {
+      const sh = ss.getSheetByName(c[0]);
+      if (!sh || sh.getLastRow() < 2) return null;
+      const col = c[1] ? sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].indexOf(c[1]) + 1 : 1;
+      if (col < 1) return null;
+      const range = sh.getRange(2, col, sh.getLastRow() - 1, 1);
+      return { range: range, values: range.getValues() };
+    });
+    ss.setSpreadsheetTimeZone(TIME_ZONE);
+    SpreadsheetApp.flush();
+    let n = 0;
+    saved.forEach(function (s) {
+      if (!s) return;
+      n += s.values.filter(function (r) { return r[0] instanceof Date; }).length;
+      s.range.setValues(s.values); // written back in the new zone: same moment, right clock time
+    });
+    Logger.log('Sheet time zone changed from ' + old + ' to ' + TIME_ZONE + '. ' + n + ' times corrected.');
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // ------------------------------------------------------------------ one-time: tidy the sheet
